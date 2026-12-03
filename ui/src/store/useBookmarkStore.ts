@@ -5,7 +5,7 @@
  */
 
 import { create } from "zustand";
-import type { Bookmark, ViewMode, BookmarkListQuery } from "@/types/api";
+import type { Bookmark, ViewMode, BookmarkListQuery, BookmarkDataSource } from "@/types/api";
 
 interface BookmarkStore {
   bookmarks: Bookmark[];
@@ -16,8 +16,11 @@ interface BookmarkStore {
   page: number;
   hasMore: boolean;
   filters: BookmarkListQuery;
+  /** 列表接口返回的数据来源；未知（旧接口 / 尚未加载）为 null */
+  dataSource: BookmarkDataSource | null;
 
   setBookmarks: (bookmarks: Bookmark[]) => void;
+  setDataSource: (dataSource: BookmarkDataSource | null) => void;
   appendBookmarks: (bookmarks: Bookmark[]) => void;
   setTotal: (total: number) => void;
   setPage: (page: number) => void;
@@ -38,8 +41,10 @@ export const useBookmarkStore = create<BookmarkStore>((set) => ({
   page: 1,
   hasMore: false,
   filters: {},
+  dataSource: null,
 
   setBookmarks: (bookmarks) => set({ bookmarks }),
+  setDataSource: (dataSource) => set({ dataSource }),
   appendBookmarks: (bookmarks) =>
     set((state) => ({ bookmarks: [...state.bookmarks, ...bookmarks] })),
   setTotal: (total) => set({ total }),

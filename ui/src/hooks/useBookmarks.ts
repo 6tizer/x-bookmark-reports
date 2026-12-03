@@ -7,7 +7,13 @@
 import { useEffect, useCallback } from "react";
 import { useBookmarkStore } from "@/store/useBookmarkStore";
 import { getBookmarks, updateBookmarkTags, updateBookmarkStatus } from "@/lib/api";
-import type { BookmarkListQuery, Bookmark, PaginatedResponse } from "@/types/api";
+import type {
+  BookmarkListQuery,
+  Bookmark,
+  BookmarkDataSource,
+  BookmarkListResponse,
+  PaginatedResponse,
+} from "@/types/api";
 
 interface UseBookmarksReturn {
   bookmarks: Bookmark[];
@@ -16,6 +22,9 @@ interface UseBookmarksReturn {
   page: number;
   hasMore: boolean;
   filters: BookmarkListQuery;
+  dataSource: BookmarkDataSource | null;
+  /** 文件模式：阅读 / 改标签 / 改状态都没有可写存储，界面应隐藏这些操作 */
+  isReadOnly: boolean;
   setPage: (page: number) => void;
   setFilters: (filters: BookmarkListQuery) => void;
   refresh: () => Promise<void>;
@@ -31,6 +40,8 @@ export function useBookmarks(): UseBookmarksReturn {
       store.setIsLoading(true);
       try {
         const res: PaginatedResponse<Bookmark> = await getBookmarks(query);
+        // getBookmarks（lib/api.ts）声明的返回类型没有 dataSource，字段在 BookmarkListResponse 里
+        store.setDataSource((res as Pick<BookmarkListResponse, "dataSource">).dataSource ?? null);
         store.setBookmarks(res.items);
         store.setTotal(res.total);
         store.setPage(res.page);
@@ -93,6 +104,8 @@ export function useBookmarks(): UseBookmarksReturn {
     page: store.page,
     hasMore: store.hasMore,
     filters: store.filters,
+    dataSource: store.dataSource,
+    isReadOnly: store.dataSource === "fs",
     setPage,
     setFilters,
     refresh,

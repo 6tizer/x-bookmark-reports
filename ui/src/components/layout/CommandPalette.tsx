@@ -3,9 +3,12 @@
 /**
  * CommandPalette — Cmd+K global search + navigation
  * Uses cmdk library
+ *
+ * 书签 / 文章结果来自真实接口（/api/bookmarks、/api/articles 的 search 参数），
+ * 输入防抖 300ms，新输入会取消上一轮未完成的请求；搜索框为空时只显示导航。
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Command } from "cmdk";
 import { useUIStore } from "@/store/useUIStore";
@@ -16,11 +19,38 @@ import {
   Newspaper,
   Settings,
   Search,
+  Loader2,
 } from "lucide-react";
-import { useBookmarkStore } from "@/store/useBookmarkStore";
-import { mockBookmarks, mockArticles } from "@/db/mock";
 import { cn } from "@/lib/utils";
 import { useT, type MessageKey } from "@/lib/i18n";
+
+const SEARCH_DEBOUNCE_MS = 300;
+const SEARCH_LIMIT = 5;
+
+interface BookmarkHit {
+  id: string;
+  href: string;
+  text: string;
+  authorName: string;
+}
+
+interface ArticleHit {
+  id: string;
+  title: string;
+}
+
+interface ListPayload<T> {
+  success?: boolean;
+  data?: { items?: T[] } | null;
+}
+
+async function fetchItems<T>(endpoint: string, query: string, signal: AbortSignal): Promise<T[]> {
+  const qs = new URLSearchParams({ search: query, limit: String(SEARCH_LIMIT) });
+  const res = await fetch(`${endpoint}?${qs.toString()}`, { signal });
+  const body = (await res.json().catch(() => ({}))) as ListPayload<T>;
+  if (!res.ok || !body.success) return [];
+  return body.data?.items ?? [];
+}
 
 // /reports 路由已删除（PR-3 死代码清理），导航条不再展示 Reports
 const pageNavItems: { labelKey: MessageKey; href: string; icon: typeof LayoutDashboard }[] = [
@@ -35,15 +65,57 @@ export function CommandPalette() {
   const { commandPaletteOpen, setCommandPaletteOpen } = useUIStore();
   const [search, setSearch] = useState("");
   const router = useRouter();
-  const bookmarkStore = useBookmarkStore();
   const t = useT();
+  const [bookmarkHits, setBookmarkHits] = useState<BookmarkHit[]>([]);
+  const [articleHits, setArticleHits] = useState<ArticleHit[]>([]);
+  const [isSearching, setIsSearching] = useState(false);
 
-  // Load mock data into stores if empty
   useEffect(() => {
-    if (bookmarkStore.bookmarks.length === 0) {
-      bookmarkStore.setBookmarks(mockBookmarks);
+    const q = search.trim();
+    if (!commandPaletteOpen || !q) {
+      setBookmarkHits([]);
+      setArticleHits([]);
+      setIsSearching(false);
+      return;
     }
-  }, []);
+
+    const controller = new AbortController();
+    setIsSearching(true);
+    const timer = setTimeout(async () => {
+      try {
+        const [bookmarks, articles] = await Promise.all([
+          fetchItems<{
+            id: string;
+            tweetId?: string;
+            text?: string;
+            author?: { name?: string };
+          }>("/api/bookmarks", q, controller.signal),
+          fetchItems<{ id: string; title?: string }>("/api/articles", q, controller.signal),
+        ]);
+        if (controller.signal.aborted) return;
+        setBookmarkHits(
+          bookmarks.map((b) => ({
+            id: b.id,
+            href: `/bookmarks/${b.tweetId ?? b.id}`,
+            text: b.text ?? "",
+            authorName: b.author?.name ?? "",
+          }))
+        );
+        setArticleHits(articles.map((a) => ({ id: a.id, title: a.title || a.id })));
+      } catch {
+        if (controller.signal.aborted) return;
+        setBookmarkHits([]);
+        setArticleHits([]);
+      } finally {
+        if (!controller.signal.aborted) setIsSearching(false);
+      }
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [search, commandPaletteOpen]);
 
   // Keyboard shortcut: Cmd+K / Ctrl+K
   useEffect(() => {
@@ -60,27 +132,6 @@ export function CommandPalette() {
     return () => window.removeEventListener("keydown", handler);
   }, [commandPaletteOpen, setCommandPaletteOpen]);
 
-  const filteredBookmarks = useMemo(() => {
-    if (!search.trim()) return mockBookmarks.slice(0, 5);
-    const q = search.toLowerCase();
-    return mockBookmarks
-      .filter(
-        (b) =>
-          b.text.toLowerCase().includes(q) ||
-          b.author.name.toLowerCase().includes(q) ||
-          b.tags.some((t) => t.toLowerCase().includes(q))
-      )
-      .slice(0, 5);
-  }, [search]);
-
-  const filteredArticles = useMemo(() => {
-    if (!search.trim()) return mockArticles.slice(0, 5);
-    const q = search.toLowerCase();
-    return mockArticles
-      .filter((a) => a.title.toLowerCase().includes(q))
-      .slice(0, 5);
-  }, [search]);
-
   const handleSelect = (href: string) => {
     router.push(href);
     setCommandPaletteOpen(false);
@@ -95,9 +146,11 @@ export function CommandPalette() {
         className="w-full max-w-xl overflow-hidden rounded-lg border border-border bg-background shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
+        {/* 结果已由服务端按正文/作者搜索、导航项手动过滤，关掉 cmdk 自带的前端模糊过滤，否则会按 value 再筛一遍把命中项藏掉 */}
         <Command
           className="[&_[cmdk-input-wrapper]]:border-b [&_[cmdk-input-wrapper]]:border-border"
           loop
+          shouldFilter={false}
         >
           <div className="flex items-center gap-2 px-3 border-b border-border">
             <Search size={16} className="text-muted-foreground shrink-0" />
@@ -108,12 +161,21 @@ export function CommandPalette() {
               className="flex-1 h-11 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
               autoFocus
             />
+            {isSearching && (
+              <Loader2
+                size={14}
+                className="animate-spin text-muted-foreground shrink-0"
+                aria-label={t("layout.palette.searching")}
+              />
+            )}
           </div>
 
           <Command.List className="max-h-[60vh] overflow-y-auto p-2">
-            <Command.Empty className="py-6 text-center text-sm text-muted-foreground">
-              {t("layout.palette.empty")}
-            </Command.Empty>
+            {!isSearching && (
+              <Command.Empty className="py-6 text-center text-sm text-muted-foreground">
+                {t("layout.palette.empty")}
+              </Command.Empty>
+            )}
 
             {/* Navigation */}
             <Command.Group heading={t("layout.palette.group.navigation")}>
@@ -140,31 +202,35 @@ export function CommandPalette() {
             </Command.Group>
 
             {/* Bookmarks */}
-            {filteredBookmarks.length > 0 && (
+            {bookmarkHits.length > 0 && (
               <Command.Group heading={t("layout.palette.group.bookmarks")}>
-                {filteredBookmarks.map((b) => (
+                {bookmarkHits.map((b) => (
                   <Command.Item
                     key={b.id}
-                    onSelect={() => handleSelect(`/bookmarks/${b.id}`)}
+                    value={`bookmark:${b.id}`}
+                    onSelect={() => handleSelect(b.href)}
                     className={cn(
                       "flex items-center gap-2 rounded-md px-2 py-1.5 text-sm cursor-pointer",
                       "data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground"
                     )}
                   >
                     <Bookmark size={14} className="shrink-0 text-twitter-blue" />
-                    <span className="flex-1 truncate">{b.text.slice(0, 60)}...</span>
-                    <span className="text-xs text-muted-foreground">{b.author.name}</span>
+                    <span className="flex-1 truncate">
+                      {b.text.length > 60 ? `${b.text.slice(0, 60)}...` : b.text}
+                    </span>
+                    <span className="text-xs text-muted-foreground">{b.authorName}</span>
                   </Command.Item>
                 ))}
               </Command.Group>
             )}
 
             {/* Articles */}
-            {filteredArticles.length > 0 && (
+            {articleHits.length > 0 && (
               <Command.Group heading={t("layout.palette.group.articles")}>
-                {filteredArticles.map((a) => (
+                {articleHits.map((a) => (
                   <Command.Item
                     key={a.id}
+                    value={`article:${a.id}`}
                     onSelect={() => handleSelect(`/articles/${a.id}`)}
                     className={cn(
                       "flex items-center gap-2 rounded-md px-2 py-1.5 text-sm cursor-pointer",

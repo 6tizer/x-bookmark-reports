@@ -10,13 +10,13 @@ import type {
   ApiResponse,
   Bookmark,
   BookmarkLifecycle,
+  BookmarkListResponse,
   BookmarkV2,
-  PaginatedResponse,
 } from "@/types/api";
 
 export async function GET(
   request: Request
-): Promise<NextResponse<ApiResponse<PaginatedResponse<BookmarkV2>>>> {
+): Promise<NextResponse<ApiResponse<BookmarkListResponse>>> {
   try {
     const { searchParams } = new URL(request.url);
 
@@ -68,6 +68,7 @@ export async function GET(
           page,
           limit,
           hasMore: fsResult.hasMore,
+          dataSource: "fs",
         },
       });
     }
@@ -84,7 +85,7 @@ export async function GET(
     }));
     return NextResponse.json({
       success: true,
-      data: { ...result, items: itemsV2 },
+      data: { ...result, items: itemsV2, dataSource: "db" },
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error";

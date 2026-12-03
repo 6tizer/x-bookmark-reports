@@ -10,10 +10,12 @@ import { BookmarkTable } from "@/components/bookmarks/BookmarkTable";
 import { BookmarkCard } from "@/components/bookmarks/BookmarkCard";
 import { useBookmarks } from "@/hooks/useBookmarks";
 import { useBookmarkStore } from "@/store/useBookmarkStore";
-import { startRead } from "@/lib/api";
-import { LayoutGrid, Table2, Search, RefreshCw } from "lucide-react";
-import type { BookmarkLifecycle } from "@/types/api";
+import { ApiError, startRead } from "@/lib/api";
+import { LayoutGrid, Table2, Search, RefreshCw, Info, Loader2 } from "lucide-react";
+import type { BookmarkLifecycle, BookmarkStatus } from "@/types/api";
 import { useT } from "@/lib/i18n";
+
+type Notice = { type: "success" | "error"; text: string };
 
 export default function BookmarksPage() {
   const t = useT();
@@ -24,6 +26,7 @@ export default function BookmarksPage() {
     page,
     hasMore,
     filters,
+    isReadOnly,
     setPage,
     setFilters,
     refresh,
@@ -34,6 +37,16 @@ export default function BookmarksPage() {
   const { viewMode, setViewMode } = useBookmarkStore();
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [searchValue, setSearchValue] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
+
+  const isFsModeError = (err: unknown) =>
+    err instanceof ApiError && err.code === "UNSUPPORTED_IN_FS_MODE";
+
+  const describeError = (err: unknown): string =>
+    isFsModeError(err)
+      ? t("bookmarks.action.unsupportedFs")
+      : t("bookmarks.action.failed", { message: err instanceof Error ? err.message : String(err) });
 
   const handleToggleSelection = (id: string) => {
     setSelectedIds((prev) =>
@@ -50,7 +63,59 @@ export default function BookmarksPage() {
   };
 
   const handleStartRead = async (id: string, enhanced: boolean) => {
-    await startRead(id, enhanced);
+    try {
+      await startRead(id, enhanced);
+      setNotice({ type: "success", text: t("bookmarks.action.readQueued", { id }) });
+    } catch (err) {
+      setNotice({ type: "error", text: describeError(err) });
+    }
+  };
+
+  const handleUpdateTags = async (id: string, tags: string[]) => {
+    try {
+      await updateTags(id, tags);
+    } catch (err) {
+      setNotice({ type: "error", text: describeError(err) });
+    }
+  };
+
+  const handleUpdateStatus = async (id: string, status: BookmarkStatus) => {
+    try {
+      await updateStatus(id, status);
+    } catch (err) {
+      setNotice({ type: "error", text: describeError(err) });
+    }
+  };
+
+  // 逐条提交，单条失败不中断；文件模式错误对每条都一样，遇到就停
+  const handleBatchRead = async () => {
+    const ids = [...selectedIds];
+    let ok = 0;
+    let failed = 0;
+    setNotice(null);
+    setBatchProgress({ done: 0, total: ids.length });
+    try {
+      for (const id of ids) {
+        try {
+          await startRead(id, false);
+          ok++;
+        } catch (err) {
+          if (isFsModeError(err)) {
+            setNotice({ type: "error", text: describeError(err) });
+            return;
+          }
+          failed++;
+        }
+        setBatchProgress({ done: ok + failed, total: ids.length });
+      }
+      setNotice({
+        type: failed > 0 ? "error" : "success",
+        text: t("bookmarks.action.batchResult", { ok, failed }),
+      });
+      setSelectedIds([]);
+    } finally {
+      setBatchProgress(null);
+    }
   };
 
   const handleSearch = () => {
@@ -154,24 +219,51 @@ export default function BookmarksPage() {
           </div>
         </div>
 
+        {isReadOnly && (
+          <div className="flex items-start gap-2 rounded-md border border-border bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+            <Info size={14} className="mt-0.5 shrink-0" />
+            <span>{t("bookmarks.list.readOnlyNotice")}</span>
+          </div>
+        )}
+
+        {notice && (
+          <div
+            role="status"
+            className={`flex items-center justify-between gap-2 rounded-md px-3 py-2 text-xs ${
+              notice.type === "error"
+                ? "bg-red-50 text-red-700 dark:bg-red-950/30 dark:text-red-400"
+                : "bg-green-50 text-green-700 dark:bg-green-950/30 dark:text-green-400"
+            }`}
+          >
+            <span>{notice.text}</span>
+            <button
+              onClick={() => setNotice(null)}
+              aria-label={t("common.action.close")}
+              className="shrink-0 opacity-70 hover:opacity-100"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
         {/* Selection bar */}
-        {selectedIds.length > 0 && (
+        {!isReadOnly && selectedIds.length > 0 && (
           <div className="flex items-center gap-2 rounded-md bg-muted px-3 py-2 text-sm">
             <span className="text-muted-foreground">{t("bookmarks.list.selected", { count: selectedIds.length })}</span>
             <button
-              onClick={async () => {
-                for (const id of selectedIds) {
-                  await startRead(id, false);
-                }
-                setSelectedIds([]);
-              }}
-              className="rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground"
+              onClick={handleBatchRead}
+              disabled={batchProgress !== null}
+              className="flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground disabled:opacity-60"
             >
-              {t("bookmarks.list.batchRead")}
+              {batchProgress && <Loader2 size={12} className="animate-spin" />}
+              {batchProgress
+                ? t("bookmarks.list.batchReading", batchProgress)
+                : t("bookmarks.list.batchRead")}
             </button>
             <button
               onClick={() => setSelectedIds([])}
-              className="text-xs text-muted-foreground hover:text-foreground"
+              disabled={batchProgress !== null}
+              className="text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
             >
               {t("bookmarks.list.clearSelection")}
             </button>
@@ -186,17 +278,19 @@ export default function BookmarksPage() {
             selectedIds={selectedIds}
             onToggleSelection={handleToggleSelection}
             onSelectAll={handleSelectAll}
-            onUpdateStatus={updateStatus}
-            onUpdateTags={updateTags}
+            onUpdateStatus={handleUpdateStatus}
+            onUpdateTags={handleUpdateTags}
             onStartRead={handleStartRead}
+            readOnly={isReadOnly}
           />
         ) : (
           <BookmarkCard
             bookmarks={bookmarks}
             isLoading={isLoading}
-            onUpdateStatus={updateStatus}
-            onUpdateTags={updateTags}
+            onUpdateStatus={handleUpdateStatus}
+            onUpdateTags={handleUpdateTags}
             onStartRead={handleStartRead}
+            readOnly={isReadOnly}
           />
         )}
 

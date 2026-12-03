@@ -26,6 +26,8 @@ interface BookmarkCardProps {
   onUpdateStatus: (id: string, status: BookmarkStatus) => void;
   onUpdateTags: (id: string, tags: string[]) => void;
   onStartRead: (id: string, enhanced: boolean) => void;
+  /** 文件模式：隐藏悬浮工具栏 */
+  readOnly?: boolean;
 }
 
 export function BookmarkCard({
@@ -34,6 +36,7 @@ export function BookmarkCard({
   onUpdateStatus,
   onUpdateTags,
   onStartRead,
+  readOnly = false,
 }: BookmarkCardProps) {
   const t = useT();
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -131,7 +134,7 @@ export function BookmarkCard({
           </p>
 
           {/* Floating toolbar */}
-          {hoveredId === bookmark.id && (
+          {!readOnly && hoveredId === bookmark.id && (
             <div className="absolute bottom-2 right-2 z-10">
               <BookmarkToolbar
                 bookmarkId={bookmark.id}

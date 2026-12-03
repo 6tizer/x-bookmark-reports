@@ -1,11 +1,12 @@
 /**
  * POST /api/data/clear
  * 清除 DB 行 / output 文件 / cache / logs。
- * 保留 .env 和 归档/。
+ * 保留 .env、归档/、output/auto_run.lock，以及 cache/ 里的凭据点文件（.cf_browser_token 等）。
+ * 流水线运行中（持有 output/auto_run.lock）时拒绝执行，返回 409 PIPELINE_BUSY。
  *
  * Body:
  *   confirm: "DELETE"           必填
- *   scope?: Array<             可选，缺省 = ["db", "output", "cache"]（向后兼容）
+ *   scope: Array<              必填且非空，缺省时返回 400 SCOPE_REQUIRED
  *     "db" | "output" | "cache"
  *   >
  *
@@ -18,6 +19,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { getRepoRoot, getUiPackageRoot } from "@/lib/repo-root";
 import { getDb } from "@/lib/db";
+import { isPipelineBusy } from "@/lib/run-guard";
+import { isSecretFileName, PROTECTED_OUTPUT_ENTRIES } from "@/lib/data-safety";
 import type { ApiResponse } from "@/types/api";
 
 export const dynamic = "force-dynamic";
@@ -57,11 +60,34 @@ export async function POST(
       );
     }
 
-    // 2. 解析 scope —— 缺省全清（向后兼容旧调用）
-    const requestedScopes =
-      Array.isArray(body.scope) && body.scope.length > 0
-        ? Array.from(new Set(body.scope.filter((s) => VALID_SCOPES.has(s))))
-        : ["db", "output", "cache"];
+    if (isPipelineBusy()) {
+      return NextResponse.json(
+        {
+          success: false,
+          data: null,
+          error: {
+            code: "PIPELINE_BUSY",
+            message: "Pipeline is running (output/auto_run.lock is held); refusing to clear data",
+          },
+        },
+        { status: 409 }
+      );
+    }
+
+    // 2. 解析 scope —— 必须显式指定，不再缺省全清
+    const requestedScopes = Array.isArray(body.scope)
+      ? Array.from(new Set(body.scope.filter((s) => VALID_SCOPES.has(s))))
+      : [];
+    if (requestedScopes.length === 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          data: null,
+          error: { code: "SCOPE_REQUIRED", message: "Specify at least one scope: db, output, cache" },
+        },
+        { status: 400 }
+      );
+    }
 
     const repoRoot = getRepoRoot();
     const uiRoot = getUiPackageRoot();
@@ -98,12 +124,12 @@ export async function POST(
       }
     }
 
-    // 4. scope = "output" → 清 output/（保留 归档/）
+    // 4. scope = "output" → 清 output/（保留 归档/ 与 auto_run.lock）
     if (requestedScopes.includes("output")) {
       const outputDir = path.join(repoRoot, "output");
       if (fs.existsSync(outputDir)) {
         for (const entry of fs.readdirSync(outputDir)) {
-          if (entry === "归档") continue;
+          if (PROTECTED_OUTPUT_ENTRIES.has(entry)) continue;
           const fullPath = path.join(outputDir, entry);
           try {
             const stat = fs.statSync(fullPath);
@@ -120,12 +146,12 @@ export async function POST(
       }
     }
 
-    // 5. scope = "cache" → 清 cache/ + UI data/logs/
+    // 5. scope = "cache" → 清 cache/ + UI data/logs/（凭据点文件保留）
     //    （语义上 logs 是缓存类，归入 cache scope）
     if (requestedScopes.includes("cache")) {
       const cacheDir = path.join(repoRoot, "cache");
       if (fs.existsSync(cacheDir)) {
-        filesDeleted += removeDir(cacheDir);
+        filesDeleted += removeDir(cacheDir, isSecretFileName);
         fs.mkdirSync(cacheDir, { recursive: true });
       }
 
@@ -153,16 +179,18 @@ export async function POST(
   }
 }
 
-// 递归删除目录及其内容，返回删除文件数
-function removeDir(dirPath: string): number {
+// 递归删除目录及其内容，返回删除文件数；keep(文件名) 为 true 的文件保留，其所在目录也随之保留
+function removeDir(dirPath: string, keep?: (baseName: string) => boolean): number {
   let count = 0;
   try {
     for (const entry of fs.readdirSync(dirPath)) {
       const fullPath = path.join(dirPath, entry);
       try {
-        const stat = fs.statSync(fullPath);
+        const stat = fs.lstatSync(fullPath);
         if (stat.isDirectory()) {
-          count += removeDir(fullPath);
+          count += removeDir(fullPath, keep);
+        } else if (keep?.(entry)) {
+          continue;
         } else {
           fs.unlinkSync(fullPath);
           count++;
@@ -171,6 +199,7 @@ function removeDir(dirPath: string): number {
         // skip
       }
     }
+    // 目录里还有保留文件时 rmdir 会失败，正好让目录留下
     fs.rmdirSync(dirPath);
   } catch {
     // skip

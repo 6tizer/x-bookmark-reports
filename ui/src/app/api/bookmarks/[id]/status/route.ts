@@ -45,18 +45,31 @@ export async function PUT(
       );
     }
 
-    if (!isDbEmpty()) {
-      const ok = updateBookmarkStatus(id, body.status);
-      if (!ok) {
-        return NextResponse.json(
-          {
-            success: false,
-            data: { id, status: body.status },
-            error: { code: "INTERNAL_ERROR", message: "Bookmark not found" },
+    // 文件模式下书签状态由流水线产物推导（lifecycle），没有可写的状态存储
+    if (isDbEmpty()) {
+      return NextResponse.json(
+        {
+          success: false,
+          data: { id, status: body.status },
+          error: {
+            code: "UNSUPPORTED_IN_FS_MODE",
+            message: "Changing bookmark status is not supported in file mode (status is derived from pipeline output)",
           },
-          { status: 404 }
-        );
-      }
+        },
+        { status: 409 }
+      );
+    }
+
+    const ok = updateBookmarkStatus(id, body.status);
+    if (!ok) {
+      return NextResponse.json(
+        {
+          success: false,
+          data: { id, status: body.status },
+          error: { code: "INTERNAL_ERROR", message: "Bookmark not found" },
+        },
+        { status: 404 }
+      );
     }
 
     logger.info(`Updated status for bookmark ${id}: ${body.status}`);

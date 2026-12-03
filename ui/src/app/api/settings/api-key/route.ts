@@ -4,11 +4,37 @@
  */
 
 import { NextResponse } from "next/server";
+import fs from "fs";
+import path from "path";
+import dotenv from "dotenv";
 import { getEnvValue, updateEnv, decodeBase64ApiKey, maskApiKey } from "@/lib/config";
 import { getLogger } from "@/lib/logger";
+import { getRepoRoot } from "@/lib/repo-root";
 import type { ApiResponse, UpdateApiKeyRequest, ApiKeyName } from "@/types/api";
 
 const logger = getLogger("system");
+
+const REVEAL_ENV_NAME = "DASHBOARD_ALLOW_KEY_REVEAL";
+
+// 模块加载时固化：loadEnv() 会把 .env 灌进 process.env，而 .env 可被设置页写入，
+// 只有启动时进程环境里的值才可信（systemd Environment= / 手工 export）。
+const REVEAL_ENABLED_AT_BOOT = process.env[REVEAL_ENV_NAME] === "1";
+
+/** .env 里出现该键说明有人想借 .env 打开开关，一律视为关闭 */
+function envFileDeclaresRevealFlag(): boolean {
+  try {
+    const envPath = path.join(getRepoRoot(), ".env");
+    if (!fs.existsSync(envPath)) return false;
+    const parsed = dotenv.parse(fs.readFileSync(envPath, "utf-8"));
+    return Object.prototype.hasOwnProperty.call(parsed, REVEAL_ENV_NAME);
+  } catch {
+    return true;
+  }
+}
+
+function isKeyRevealEnabled(): boolean {
+  return REVEAL_ENABLED_AT_BOOT && !envFileDeclaresRevealFlag();
+}
 
 const API_KEY_ENV_MAP: Record<ApiKeyName, string> = {
   TWITTER_API_IO_KEY: "TWITTER_API_IO_KEY",
@@ -22,6 +48,8 @@ const API_KEY_ENV_MAP: Record<ApiKeyName, string> = {
 
 /**
  * 校验请求是否来自本机回环地址（防止 Dashboard 监听 0.0.0.0 时局域网/tailnet 越权查看明文 API Key）。
+ * Host / X-Forwarded-For 可被客户端伪造，经 tailscale serve --tcp 转发时连接也来自本机，
+ * 所以这只是第二道关，第一道关是 isKeyRevealEnabled()。
  */
 function isLoopbackRequest(request: Request): boolean {
   const url = new URL(request.url);
@@ -39,6 +67,20 @@ export async function GET(
   request: Request
 ): Promise<NextResponse<ApiResponse<{ keyName: string; value: string }>>> {
   try {
+    if (!isKeyRevealEnabled()) {
+      return NextResponse.json(
+        {
+          success: false,
+          data: null,
+          error: {
+            code: "KEY_REVEAL_DISABLED",
+            message: `Plaintext API key reveal is disabled. Start the dashboard with ${REVEAL_ENV_NAME}=1 in its process environment to enable it, or read .env on the server.`,
+          },
+        },
+        { status: 403 }
+      );
+    }
+
     if (!isLoopbackRequest(request)) {
       return NextResponse.json(
         {

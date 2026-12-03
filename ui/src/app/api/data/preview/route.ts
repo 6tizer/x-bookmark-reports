@@ -9,6 +9,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { getRepoRoot } from "@/lib/repo-root";
 import { getDb } from "@/lib/db";
+import { isSecretFileName, PROTECTED_OUTPUT_ENTRIES } from "@/lib/data-safety";
 import type { ApiResponse } from "@/types/api";
 
 // Next.js 强制动态渲染，避免缓存预览结果
@@ -41,16 +42,16 @@ const TABLES = [
   "reply_threads",
 ];
 
-// 递归统计目录下文件数（不跟踪符号链接）
-function countFiles(dir: string): number {
+// 递归统计目录下文件数（不跟踪符号链接）；skip(文件名) 为 true 的不计入（与 clear 的保留规则一致）
+function countFiles(dir: string, skip?: (baseName: string) => boolean): number {
   if (!fs.existsSync(dir)) return 0;
   let n = 0;
   const walk = (p: string) => {
     try {
-      const stat = fs.statSync(p);
+      const stat = fs.lstatSync(p);
       if (stat.isDirectory()) {
         for (const e of fs.readdirSync(p)) walk(path.join(p, e));
-      } else {
+      } else if (!skip?.(path.basename(p))) {
         n++;
       }
     } catch {
@@ -69,7 +70,7 @@ function countOutputFilesExcludingArchive(
   let total = 0;
   let stateFiles = 0;
   for (const entry of fs.readdirSync(outputDir)) {
-    if (entry === "归档") continue; // 归档目录永久保留
+    if (PROTECTED_OUTPUT_ENTRIES.has(entry)) continue; // 归档/ 与 auto_run.lock 永久保留
     const fullPath = path.join(outputDir, entry);
     try {
       const stat = fs.statSync(fullPath);
@@ -117,7 +118,7 @@ export async function GET(): Promise<NextResponse<ApiResponse<DataPreview>>> {
       countOutputFilesExcludingArchive(outputDir);
 
     // 3. cache/
-    const cacheFiles = countFiles(path.join(repoRoot, "cache"));
+    const cacheFiles = countFiles(path.join(repoRoot, "cache"), isSecretFileName);
 
     return NextResponse.json({
       success: true,

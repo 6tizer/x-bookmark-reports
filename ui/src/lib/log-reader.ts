@@ -19,11 +19,26 @@ const TS_PREFIX =
 const LEVEL_COMPONENT =
   /^\[(INFO|WARN|ERROR|DEBUG|info|warn|error)\]\s*([a-zA-Z0-9_-]+):\s*(.*)$/;
 
-function toIsoTimestamp(raw: string): string {
-  // auto_run 日志前缀是机器本地时间，按产品时区 Asia/Singapore（UTC+8，无夏令时）补偏移
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+
+/**
+ * auto_run.sh 用 `date` 写的是机器本地时间（不带时区）。Dashboard 与 auto_run.sh 总在同一台机器上，
+ * 所以按 Node 进程的本地时区（受 TZ 环境变量影响）解析，再补上该时刻的偏移（含夏令时）。
+ * 两个 systemd 单元的 TZ 设置必须一致，否则这里会错位。
+ */
+export function toIsoTimestamp(raw: string): string {
   const normalized = raw.trim().replace(" ", "T");
-  if (/[zZ]|[+-]\d{2}:\d{2}$/.test(normalized)) return normalized;
-  return `${normalized}+08:00`;
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(normalized)) return normalized;
+  // 不带偏移的 "YYYY-MM-DDTHH:MM:SS" 按 ECMAScript 规范以本地时间解析
+  const d = new Date(normalized);
+  if (Number.isNaN(d.getTime())) return normalized;
+  const offsetMin = -d.getTimezoneOffset();
+  const sign = offsetMin >= 0 ? "+" : "-";
+  const abs = Math.abs(offsetMin);
+  const wall =
+    `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}` +
+    `T${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  return `${wall}${sign}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
 }
 
 function normalizeLevel(raw: string): LogLevel {

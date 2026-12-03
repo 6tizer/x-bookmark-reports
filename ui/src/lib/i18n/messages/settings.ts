@@ -13,6 +13,9 @@ export default defineMessages({
     "apiKey.saveKey": "Save Key",
     "apiKey.show": "Show key",
     "apiKey.hide": "Hide key",
+    "apiKey.revealDisabled": "Plaintext reveal is disabled on this server. Read the key from .env on the server instead.",
+    "apiKey.revealForbidden": "Plaintext reveal is only allowed from the server itself.",
+    "apiKey.revealFailed": "Could not load the key: {message}",
 
     "general.apiKeys": "API Keys",
     "general.twitterApiKey": "Twitter API Key",
@@ -146,6 +149,9 @@ export default defineMessages({
     "data.scope.cache": "Cache + logs",
     "data.scope.all": "all",
     "data.scope.required": "At least one scope must be selected.",
+    "data.scope.outputWarning": "Clearing output files wipes all drafts, articles and pipeline state. The next scheduled run will reprocess every bookmark from scratch and burn a large amount of API quota (see the 2026-08-11 incident). Already-archived content is in Notion anyway.",
+    "data.scope.keepsCredentials": "Credential files (cache/.cf_browser_token, .cf_account_id, etc.) and output/auto_run.lock are never deleted.",
+    "data.clear.pipelineBusy": "The pipeline is running. Wait for it to finish before clearing data.",
   },
   zh: {
     "tab.general": "通用",
@@ -158,6 +164,9 @@ export default defineMessages({
     "apiKey.saveKey": "保存密钥",
     "apiKey.show": "显示密钥",
     "apiKey.hide": "隐藏密钥",
+    "apiKey.revealDisabled": "此服务器已关闭明文查看，请在服务器上查看 .env。",
+    "apiKey.revealForbidden": "明文查看仅允许在服务器本机进行。",
+    "apiKey.revealFailed": "读取密钥失败：{message}",
 
     "general.apiKeys": "API 密钥",
     "general.twitterApiKey": "Twitter API 密钥",
@@ -286,5 +295,8 @@ export default defineMessages({
     "data.scope.cache": "缓存 + 日志",
     "data.scope.all": "全部",
     "data.scope.required": "至少选择一个范围。",
+    "data.scope.outputWarning": "清空输出会删掉全部草稿、成品文章和流水线状态文件，下次定时任务会把所有书签从头重跑一遍，消耗大量 API 额度（参见 2026-08-11 事故）。已归档内容本来就在 Notion 里。",
+    "data.scope.keepsCredentials": "凭据文件（cache/.cf_browser_token、.cf_account_id 等）和 output/auto_run.lock 永远不会被删除。",
+    "data.clear.pipelineBusy": "流水线正在运行，请等它结束后再清空数据。",
   },
 });

@@ -31,6 +31,8 @@ interface BookmarkTableProps {
   onUpdateStatus: (id: string, status: BookmarkStatus) => void;
   onUpdateTags: (id: string, tags: string[]) => void;
   onStartRead: (id: string, enhanced: boolean) => void;
+  /** 文件模式：隐藏选择框与悬浮工具栏 */
+  readOnly?: boolean;
 }
 
 type SortField = "bookmarkedAt" | "likes" | "replies" | "bookmarks" | "views";
@@ -44,6 +46,7 @@ export function BookmarkTable({
   onUpdateStatus,
   onUpdateTags,
   onStartRead,
+  readOnly = false,
 }: BookmarkTableProps) {
   const t = useT();
   const [sortField, setSortField] = useState<SortField>("bookmarkedAt");
@@ -116,16 +119,18 @@ export function BookmarkTable({
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-border bg-muted/50">
-            <th className="px-3 py-2.5 w-8">
-              <button
-                onClick={onSelectAll}
-                title={t("bookmarks.table.selectAll")}
-                aria-label={t("bookmarks.table.selectAll")}
-                className="text-muted-foreground hover:text-foreground"
-              >
-                {allSelected ? <CheckSquare size={16} /> : <Square size={16} />}
-              </button>
-            </th>
+            {!readOnly && (
+              <th className="px-3 py-2.5 w-8">
+                <button
+                  onClick={onSelectAll}
+                  title={t("bookmarks.table.selectAll")}
+                  aria-label={t("bookmarks.table.selectAll")}
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  {allSelected ? <CheckSquare size={16} /> : <Square size={16} />}
+                </button>
+              </th>
+            )}
             <th className="px-3 py-2.5 text-left font-medium text-muted-foreground">{t("bookmarks.table.author")}</th>
             <th className="px-3 py-2.5 text-left font-medium text-muted-foreground">{t("bookmarks.table.tweet")}</th>
             <th
@@ -151,15 +156,17 @@ export function BookmarkTable({
                 onMouseEnter={() => setHoveredId(bookmark.id)}
                 onMouseLeave={() => setHoveredId(null)}
               >
-                <td className="px-3 py-3">
-                  <button
-                    onClick={() => onToggleSelection(bookmark.id)}
-                    aria-label={t("bookmarks.table.select")}
-                    className="text-muted-foreground hover:text-foreground"
-                  >
-                    {isSelected ? <CheckSquare size={16} /> : <Square size={16} />}
-                  </button>
-                </td>
+                {!readOnly && (
+                  <td className="px-3 py-3">
+                    <button
+                      onClick={() => onToggleSelection(bookmark.id)}
+                      aria-label={t("bookmarks.table.select")}
+                      className="text-muted-foreground hover:text-foreground"
+                    >
+                      {isSelected ? <CheckSquare size={16} /> : <Square size={16} />}
+                    </button>
+                  </td>
+                )}
                 <td className="px-3 py-3">
                   <div className="flex items-center gap-2">
                     {bookmark.author.avatar ? (
@@ -220,7 +227,7 @@ export function BookmarkTable({
                 </td>
 
                 {/* Floating toolbar on hover */}
-                {hoveredId === bookmark.id && (
+                {!readOnly && hoveredId === bookmark.id && (
                   <td className="absolute right-2 top-1/2 -translate-y-1/2 z-10">
                     <BookmarkToolbar
                       bookmarkId={bookmark.id}

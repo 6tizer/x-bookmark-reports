@@ -6,7 +6,6 @@
 import { NextResponse } from "next/server";
 import { isDbEmpty, getArticleById, updateArticle, createArticleVersion } from "@/lib/db";
 import { getArticleById as getFsArticleById, saveArticleFinalMarkdown } from "@/lib/fs-data";
-import { getArticleById as getMockArticle, mockArticles } from "@/db/mock";
 import { getLogger } from "@/lib/logger";
 import type { ApiResponse, Article, UpdateArticleRequest } from "@/types/api";
 
@@ -47,12 +46,10 @@ export async function GET(
     if (isDbEmpty()) {
       const fsArt = getFsArticleById(id);
       if (fsArt) return NextResponse.json({ success: true, data: fsArticleToApi(fsArt) });
-      const mock = getMockArticle(id);
-      if (mock) return NextResponse.json({ success: true, data: mock });
       return NextResponse.json(
         {
           success: false,
-          data: mockArticles[0],
+          data: null,
           error: { code: "ARTICLE_NOT_FOUND", message: "Article not found" },
         },
         { status: 404 }
@@ -64,7 +61,7 @@ export async function GET(
       return NextResponse.json(
         {
           success: false,
-          data: mockArticles[0],
+          data: null,
           error: { code: "ARTICLE_NOT_FOUND", message: "Article not found" },
         },
         { status: 404 }
@@ -77,10 +74,10 @@ export async function GET(
     return NextResponse.json(
       {
         success: false,
-        data: mockArticles[0],
+        data: null,
         error: { code: "INTERNAL_ERROR", message, detail: String(err) },
       },
-      { status: 200 }
+      { status: 500 }
     );
   }
 }
@@ -125,18 +122,14 @@ export async function PUT(
           },
         });
       }
-      const mock = getMockArticle(id);
-      return NextResponse.json({
-        success: true,
-        data: {
-          ...mock!,
-          title: body.title ?? mock!.title,
-          content: body.content ?? mock!.content,
-          status: body.status ?? mock!.status,
-          tags: body.tags ?? mock!.tags,
-          updatedAt: new Date().toISOString(),
+      return NextResponse.json(
+        {
+          success: false,
+          data: null,
+          error: { code: "ARTICLE_NOT_FOUND", message: "Article not found" },
         },
-      });
+        { status: 404 }
+      );
     }
 
     const existing = getArticleById(id);
@@ -144,7 +137,7 @@ export async function PUT(
       return NextResponse.json(
         {
           success: false,
-          data: mockArticles[0],
+          data: null,
           error: { code: "ARTICLE_NOT_FOUND", message: "Article not found" },
         },
         { status: 404 }
@@ -160,10 +153,10 @@ export async function PUT(
       return NextResponse.json(
         {
           success: false,
-          data: mockArticles[0],
+          data: null,
           error: { code: "INTERNAL_ERROR", message: "Update failed" },
         },
-        { status: 200 }
+        { status: 500 }
       );
     }
 
@@ -175,10 +168,10 @@ export async function PUT(
     return NextResponse.json(
       {
         success: false,
-        data: mockArticles[0],
+        data: null,
         error: { code: "INTERNAL_ERROR", message, detail: String(err) },
       },
-      { status: 200 }
+      { status: 500 }
     );
   }
 }

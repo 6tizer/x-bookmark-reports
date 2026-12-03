@@ -10,9 +10,13 @@
  *
  * 帧格式（标准 SSE，data 字段为 JSON）：
  *   data: {"type":"connected","since":"..."}             \n\n   启动时立即推送
- *   data: {"type":"log","id":...,"timestamp":...,...}    \n\n   每条新日志
- *   data: {"type":"closed","reason":"timeout_60s"}       \n\n   60s 到期
+ *   id: <timestamp>\ndata: {"type":"log","id":...,...}   \n\n   每条新日志
+ *   id: <timestamp>\ndata: {"type":"closed",...}         \n\n   60s 到期
  *   data: {"type":"error","message":"..."}               \n\n   出错后关闭
+ *
+ * 断线续传：log / closed 帧的 SSE `id:` 是已推送到的日志 timestamp。EventSource 自动重连时
+ * 会带 Last-Event-ID 请求头，服务端以它代替 URL 里的 since，避免把任务开始以来的日志重发一遍。
+ * 续传按 timestamp >= Last-Event-ID 查询（同一毫秒可能有多条），重复的那几条由客户端按 id 去重。
  */
 
 import { listLogsSince } from "@/lib/db";
@@ -43,9 +47,22 @@ interface SSEFrame {
   reason?: string;
 }
 
-/** 把对象序列化为 SSE data: 行 */
-function serialize(frame: SSEFrame): string {
-  return `data: ${JSON.stringify(frame)}\n\n`;
+/** 把对象序列化为 SSE data: 行；eventId 会成为客户端的 lastEventId */
+function serialize(frame: SSEFrame, eventId?: string): string {
+  const idLine = eventId ? `id: ${eventId}\n` : "";
+  return `${idLine}data: ${JSON.stringify(frame)}\n\n`;
+}
+
+/** 合法 ISO 时间才接受，防止任意字符串进 SQL 比较 */
+function parseIso(value: string | null): string | null {
+  if (!value) return null;
+  const t = Date.parse(value);
+  return Number.isNaN(t) ? null : new Date(t).toISOString();
+}
+
+/** 比 iso 早 1ms：listLogsSince 是严格大于，减 1ms 等价于 >= iso */
+function oneMsBefore(iso: string): string {
+  return new Date(Date.parse(iso) - 1).toISOString();
 }
 
 export async function GET(request: Request): Promise<Response> {
@@ -56,9 +73,15 @@ export async function GET(request: Request): Promise<Response> {
   const limitParam = parseInt(searchParams.get("limit") ?? String(DEFAULT_LIMIT), 10);
   const limit = Math.min(Math.max(Number.isFinite(limitParam) ? limitParam : DEFAULT_LIMIT, 1), MAX_LIMIT);
 
-  // since 默认 30s 前；客户端可传 startedAt 覆盖
-  const initialSince = sinceParam ?? new Date(Date.now() - DEFAULT_SINCE_MS).toISOString();
+  // 优先级：Last-Event-ID（自动重连续传）> since（客户端传 startedAt）> 30s 前
+  const lastEventIso = parseIso(request.headers.get("last-event-id"));
+  const initialSince = lastEventIso
+    ? oneMsBefore(lastEventIso)
+    : parseIso(sinceParam) ?? new Date(Date.now() - DEFAULT_SINCE_MS).toISOString();
   let sinceIso = initialSince;
+  // 已推送且 timestamp 恰好等于 lastSentTs 的行 id；下一轮按 >= 查询时用来跳过它们
+  let lastSentTs = lastEventIso ?? "";
+  let sentAtLastTs = new Set<string>();
 
   const encoder = new TextEncoder();
 
@@ -94,9 +117,9 @@ export async function GET(request: Request): Promise<Response> {
       // 1) 启动时立即推送 connected meta 帧
       safeEnqueue(serialize({ type: "connected", since: sinceIso }));
 
-      // 2) 60 秒后自动关闭连接（客户端可重连）
+      // 2) 60 秒后自动关闭连接（客户端带 Last-Event-ID 重连续传）
       timeoutId = setTimeout(() => {
-        safeEnqueue(serialize({ type: "closed", reason: "timeout_60s" }));
+        safeEnqueue(serialize({ type: "closed", reason: "timeout_60s" }, lastSentTs || undefined));
         cleanup();
       }, MAX_LIFETIME_MS);
 
@@ -110,24 +133,36 @@ export async function GET(request: Request): Promise<Response> {
           const rows = listLogsSince(component, sinceIso, limit);
           if (rows.length === 0) return;
 
-          // rows 按 id DESC 返回（最新在前），转成正序推送
-          const sorted = rows.slice().reverse();
+          // rows 按 id DESC 返回（最新在前），转成按 timestamp 正序推送
+          const sorted = rows
+            .slice()
+            .reverse()
+            .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
           for (const row of sorted) {
+            if (row.timestamp === lastSentTs && sentAtLastTs.has(row.id)) continue;
             const ok = safeEnqueue(
-              serialize({
-                type: "log",
-                id: row.id,
-                timestamp: row.timestamp,
-                component: row.component,
-                level: row.level,
-                message: row.message,
-                detail: row.detail,
-              })
+              serialize(
+                {
+                  type: "log",
+                  id: row.id,
+                  timestamp: row.timestamp,
+                  component: row.component,
+                  level: row.level,
+                  message: row.message,
+                  detail: row.detail,
+                },
+                row.timestamp
+              )
             );
             if (!ok) return;
+            if (row.timestamp !== lastSentTs) {
+              lastSentTs = row.timestamp;
+              sentAtLastTs = new Set();
+            }
+            sentAtLastTs.add(row.id);
           }
-          // 推送后更新 sinceIso 为最新一行的 timestamp，避免重复推送
-          sinceIso = sorted[sorted.length - 1].timestamp;
+          // 下一轮按 >= lastSentTs 查询：同一毫秒稍后写入的行不会因严格大于被漏掉
+          if (lastSentTs) sinceIso = oneMsBefore(lastSentTs);
         } catch (err) {
           const message = err instanceof Error ? err.message : "Unknown error";
           safeEnqueue(serialize({ type: "error", message }));

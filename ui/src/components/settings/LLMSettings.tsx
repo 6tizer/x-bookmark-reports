@@ -35,8 +35,10 @@ function ApiKeyField({
   const [editValue, setEditValue] = useState("");
   const [isEditing, setIsEditing] = useState(false);
   const [isRevealing, setIsRevealing] = useState(false);
+  const [revealError, setRevealError] = useState<string | null>(null);
 
   const handleToggleReveal = async () => {
+    setRevealError(null);
     if (showKey) {
       setShowKey(false);
       setRevealedValue(null);
@@ -44,13 +46,23 @@ function ApiKeyField({
       setIsRevealing(true);
       try {
         const res = await fetch(`/api/settings/api-key?keyName=${keyName}`);
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (data.success) {
           setRevealedValue(data.data.value);
           setShowKey(true);
+        } else if (data.error?.code === "KEY_REVEAL_DISABLED") {
+          setRevealError(t("settings.apiKey.revealDisabled"));
+        } else if (data.error?.code === "FORBIDDEN_NON_LOOPBACK") {
+          setRevealError(t("settings.apiKey.revealForbidden"));
+        } else {
+          setRevealError(
+            t("settings.apiKey.revealFailed", { message: data.error?.message || `HTTP ${res.status}` })
+          );
         }
-      } catch {
-        /* ignore */
+      } catch (err) {
+        setRevealError(
+          t("settings.apiKey.revealFailed", { message: err instanceof Error ? err.message : String(err) })
+        );
       } finally {
         setIsRevealing(false);
       }
@@ -104,6 +116,9 @@ function ApiKeyField({
           {isRevealing ? <span className="text-[10px]">...</span> : (showKey ? <EyeOff size={14} /> : <Eye size={14} />)}
         </button>
       </div>
+      {revealError && !isEditing && (
+        <p className="text-[11px] text-amber-600 dark:text-amber-400">{revealError}</p>
+      )}
       {isEditing && (
         <div className="flex gap-2 mt-1">
           <button

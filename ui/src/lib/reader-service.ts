@@ -14,12 +14,26 @@ import {
   createLog,
   logActivity,
   getBookmarkById,
+  prefersFsForBookmarks,
 } from "./db";
 import { getRepoRoot, getUiPackageRoot } from "@/lib/repo-root";
 
 const PARENT_DIR = getRepoRoot();
 const UI_PKG = getUiPackageRoot();
 const REPORTS_DIR = path.join(PARENT_DIR, "reports");
+
+/**
+ * 文件模式下 SQLite bookmarks 表为空，阅读器拿不到书签记录、结果也无处落库。
+ * 单独的错误类型让路由能返回明确的 409，而不是笼统的 BOOKMARK_NOT_FOUND。
+ */
+export class UnsupportedInFsModeError extends Error {
+  readonly code = "UNSUPPORTED_IN_FS_MODE";
+
+  constructor() {
+    super("Reading bookmarks is not supported in file mode (the SQLite bookmarks table is empty)");
+    this.name = "UnsupportedInFsModeError";
+  }
+}
 
 async function ensureReportsDir(): Promise<void> {
   const basicDir = path.join(REPORTS_DIR, "basic");
@@ -41,6 +55,7 @@ export async function readBookmark(
   status: "queued" | "running" | "completed" | "failed";
   bookmarkId: string;
 }> {
+  if (prefersFsForBookmarks()) throw new UnsupportedInFsModeError();
   await ensureReportsDir();
   const jobId = `read_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
@@ -113,6 +128,7 @@ export async function batchRead(
   completed: number;
   failed: number;
 }> {
+  if (prefersFsForBookmarks()) throw new UnsupportedInFsModeError();
   const jobId = `batch_read_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   let completed = 0;
   let failed = 0;

@@ -53,11 +53,11 @@ export function DataManagement() {
   const [preview, setPreview] = useState<PreviewData | null>(null);
   const [isPreviewing, setIsPreviewing] = useState(false);
 
-  // Scope 选择（默认全选 = 向后兼容全清）
+  // Scope 选择：默认全不选，必须逐项勾选（清空输出会触发全量重跑，见 F1 事故）
   const [scopes, setScopes] = useState({
-    db: true,
-    output: true,
-    cache: true,
+    db: false,
+    output: false,
+    cache: false,
   });
 
   // 至少勾一个才能提交
@@ -141,6 +141,9 @@ export function DataManagement() {
       const data = await res.json();
 
       if (!data.success) {
+        if (data.error?.code === "PIPELINE_BUSY") {
+          throw new Error(t("settings.data.clear.pipelineBusy"));
+        }
         throw new Error(data.error?.message || t("settings.data.clear.failed"));
       }
 
@@ -156,6 +159,7 @@ export function DataManagement() {
       setShowConfirm(false);
       setConfirmText("");
       setPreview(null);
+      setScopes({ db: false, output: false, cache: false });
     } catch (err) {
       setMessage(err instanceof Error ? err.message : t("settings.data.clear.failed"));
       setMessageType("error");
@@ -331,6 +335,20 @@ export function DataManagement() {
               )}
             </div>
 
+            <div
+              className={`flex items-start gap-1.5 rounded-md border p-2 text-[11px] ${
+                scopes.output
+                  ? "border-red-500 bg-red-600 text-white"
+                  : "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+              }`}
+            >
+              <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+              <div className="space-y-1">
+                <p className="font-semibold">{t("settings.data.scope.outputWarning")}</p>
+                <p>{t("settings.data.scope.keepsCredentials")}</p>
+              </div>
+            </div>
+
             <input
               type="text"
               value={confirmText}
@@ -350,6 +368,7 @@ export function DataManagement() {
                 onClick={() => {
                   setShowConfirm(false);
                   setConfirmText("");
+                  setScopes({ db: false, output: false, cache: false });
                 }}
                 className="rounded-md border border-border px-3 py-1 text-xs hover:bg-muted transition-colors"
               >

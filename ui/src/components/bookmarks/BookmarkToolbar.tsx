@@ -2,10 +2,12 @@
 
 /**
  * BookmarkToolbar — Floating toolbar on bookmark hover
+ * 只在 DB 模式下渲染（文件模式下这些操作没有可写存储，由父组件隐藏）。
+ * 没有删除书签的接口，所以不提供删除按钮。
  */
 
 import { useState } from "react";
-import { BookOpen, Sparkles, Tag, MoreHorizontal, Trash2 } from "lucide-react";
+import { BookOpen, Sparkles, Tag, MoreHorizontal } from "lucide-react";
 import type { BookmarkStatus } from "@/types/api";
 import { useT } from "@/lib/i18n";
 
@@ -109,14 +111,6 @@ export function BookmarkToolbar({
         aria-label={t("bookmarks.toolbar.toggleStatus")}
       >
         <MoreHorizontal size={14} />
-      </button>
-      <button
-        onClick={() => {}}
-        className="flex h-7 w-7 items-center justify-center rounded hover:bg-red-50 text-muted-foreground hover:text-red-500 transition-colors"
-        title={t("common.action.delete")}
-        aria-label={t("common.action.delete")}
-      >
-        <Trash2 size={14} />
       </button>
     </div>
   );

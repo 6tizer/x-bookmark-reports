@@ -33,18 +33,31 @@ export async function PUT(
       );
     }
 
-    if (!isDbEmpty()) {
-      const ok = updateBookmarkTags(id, body.tags);
-      if (!ok) {
-        return NextResponse.json(
-          {
-            success: false,
-            data: { id, tags: body.tags },
-            error: { code: "INTERNAL_ERROR", message: "Bookmark not found" },
+    // 文件模式下书签来自 bookmarks.json，没有可写的标签存储；以前这里直接返回 success，改动刷新即丢
+    if (isDbEmpty()) {
+      return NextResponse.json(
+        {
+          success: false,
+          data: { id, tags: body.tags },
+          error: {
+            code: "UNSUPPORTED_IN_FS_MODE",
+            message: "Editing bookmark tags is not supported in file mode (bookmarks.json is read-only here)",
           },
-          { status: 404 }
-        );
-      }
+        },
+        { status: 409 }
+      );
+    }
+
+    const ok = updateBookmarkTags(id, body.tags);
+    if (!ok) {
+      return NextResponse.json(
+        {
+          success: false,
+          data: { id, tags: body.tags },
+          error: { code: "INTERNAL_ERROR", message: "Bookmark not found" },
+        },
+        { status: 404 }
+      );
     }
 
     logger.info(`Updated tags for bookmark ${id}: ${JSON.stringify(body.tags)}`);

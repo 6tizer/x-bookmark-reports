@@ -4,7 +4,7 @@
  */
 
 import { NextResponse } from "next/server";
-import { readBookmark } from "@/lib/reader-service";
+import { readBookmark, UnsupportedInFsModeError } from "@/lib/reader-service";
 import type { ApiResponse } from "@/types/api";
 
 interface RouteParams {
@@ -30,6 +30,16 @@ export async function POST(
     return NextResponse.json({ success: true, data: result });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error";
+    if (err instanceof UnsupportedInFsModeError) {
+      return NextResponse.json(
+        {
+          success: false,
+          data: { jobId: "", status: "failed", bookmarkId: params.id },
+          error: { code: err.code, message },
+        },
+        { status: 409 }
+      );
+    }
     return NextResponse.json(
       {
         success: false,
