@@ -301,8 +301,9 @@ python3 bin/coordinator.py --full
 ### 3. Notion 知识库上传（`bin/upload_to_notion.py`）
 
 ```bash
-# 预览待上传成品文章（Dry-Run，不写入 Notion）
-.venv/bin/python3 bin/upload_to_notion.py --mode finished
+# 预览待上传成品文章（不写入 Notion）。必须显式加 --dry-run：
+# 两个开关都不带时按 .env 的 NOTION_UPLOAD_LIVE 决定，该值为 true 就会真实上传
+.venv/bin/python3 bin/upload_to_notion.py --mode finished --dry-run
 
 # 真实上传全部待传成品（自动按「文章链接」查重，已存在则 [SKIP-DUP] 跳过）
 .venv/bin/python3 bin/upload_to_notion.py --mode finished --live

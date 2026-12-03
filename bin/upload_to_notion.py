@@ -5,13 +5,13 @@
 用法（在 x-bookmark-reports/ 目录下运行）：
 
   # 草稿上传（原有功能）
-  python3 bin/upload_to_notion.py              # dry-run，只打印，不写 Notion
+  python3 bin/upload_to_notion.py --dry-run    # 只打印，不写 Notion
   python3 bin/upload_to_notion.py --live       # 真实上传
   python3 bin/upload_to_notion.py --limit 5   # 最多处理 5 个新文件
   python3 bin/upload_to_notion.py --file output/bookmark-deep-xxx.md  # 测试单文件
 
   # 成品上传（新增 --mode finished）
-  python3 bin/upload_to_notion.py --mode finished              # dry-run 成品
+  python3 bin/upload_to_notion.py --mode finished --dry-run    # 预览成品，不写 Notion
   python3 bin/upload_to_notion.py --mode finished --live       # 真实上传成品
   python3 bin/upload_to_notion.py --mode finished --file output/article-final/xxx.md
 
@@ -19,6 +19,9 @@
   NOTION_TOKEN        Notion Integration Token（必填）
   NOTION_DB_ID        目标 Database ID（必填）
   NOTION_UPLOAD_LIVE  true/false，是否真实上传（默认 false，即 dry-run）
+
+注意：--live 和 --dry-run 都不带时，按 NOTION_UPLOAD_LIVE 决定是否真实上传。
+.env 里该值为 true 时，不带参数直接运行就是真实上传。只想预览请务必加 --dry-run。
 """
 
 from __future__ import annotations
