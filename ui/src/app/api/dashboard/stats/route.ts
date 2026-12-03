@@ -39,6 +39,7 @@ export async function GET(): Promise<NextResponse<ApiResponse<DashboardStats>>> 
       const totalBookmarks = countTotalBookmarks();             // 1584
       const totalDrafts = fsStats.totalDrafts;                  // 642
       const totalArticlesLocal = getArticleWrittenSet().size;   // 642
+      // 查询失败时仍填 0 以保持字段类型，由 notionStatsError 告诉前端这是「未知」而不是真实的 0
       const totalArticlesNotion = notionStats?.totalRecords ?? 0;
       const pendingRewriteLocal = Math.max(0, totalDrafts - totalArticlesLocal);
       const pendingRewriteGlobal = Math.max(0, totalBookmarks - totalDrafts);
@@ -59,6 +60,7 @@ export async function GET(): Promise<NextResponse<ApiResponse<DashboardStats>>> 
         // 本管线已上传（finished-state），与 Notion DB 总记录区分
         notionFinishedUploaded: fsStats.notionFinishedUploaded,
         pendingRewrite: pendingRewriteGlobal,
+        notionStatsError: notionStats === null,
       };
 
       return NextResponse.json({ success: true, data: stats });

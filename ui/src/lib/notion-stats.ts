@@ -1,7 +1,7 @@
 /**
  * Notion DB Stats — query Notion database for article counts by status.
  * Reads NOTION_TOKEN / NOTION_DB_ID from REPO_ROOT/.env via fs.
- * 5-minute in-memory cache.
+ * 5-minute in-memory cache (stale-while-revalidate, coalesced in-flight queries, 60s failure backoff).
  */
 
 import * as fs from "fs";
@@ -53,6 +53,12 @@ function parseEnv(): { notionToken: string; notionDbId: string } | null {
 // Notion API query with pagination
 // ─────────────────────────────────────────────
 
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const FAILURE_TTL_MS = 60 * 1000;
+const FETCH_TIMEOUT_MS = 15 * 1000;
+// 约 31 页，每页正常 1–2 秒；整体超出则放弃，避免首个请求被无限拖住
+const QUERY_TOTAL_BUDGET_MS = 90 * 1000;
+
 const STATUS_PROPERTY = "状态";
 
 const STATUS_PUBLISHED = "已发布";
@@ -86,27 +92,44 @@ async function queryAllPages(
   let allPages: NotionPage[] = [];
   let hasMore = true;
   let nextCursor: string | null = null;
+  const deadline = Date.now() + QUERY_TOTAL_BUDGET_MS;
 
   while (hasMore) {
+    if (Date.now() > deadline) {
+      throw new Error(`Notion query exceeded ${QUERY_TOTAL_BUDGET_MS}ms after ${allPages.length} records`);
+    }
     const body: Record<string, unknown> = { page_size: 100 };
     if (filter) body.filter = filter;
     if (nextCursor) body.start_cursor = nextCursor;
 
-    // cache: "no-store" 必须加：Next.js 14 会把 Route Handler 里的 fetch 结果写进
-    // .next/cache/fetch-cache（磁盘 Data Cache），跨构建/重启复用，导致 Dashboard 的
-    // Notion 计数长期停在旧快照（B-DASHBOARD-STALE-BUILD 真因：不是旧构建，是 fetch 缓存）
-    const res = await fetch(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      cache: "no-store",
-    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    let data: NotionQueryResponse;
+    try {
+      // cache: "no-store" 必须加：Next.js 14 会把 Route Handler 里的 fetch 结果写进
+      // .next/cache/fetch-cache（磁盘 Data Cache），跨构建/重启复用，导致 Dashboard 的
+      // Notion 计数长期停在旧快照（B-DASHBOARD-STALE-BUILD 真因：不是旧构建，是 fetch 缓存）
+      const res = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        cache: "no-store",
+        signal: controller.signal,
+      });
 
-    if (!res.ok) {
-      throw new Error(`Notion API ${res.status}: ${await res.text()}`);
+      if (!res.ok) {
+        throw new Error(`Notion API ${res.status}: ${await res.text()}`);
+      }
+
+      data = (await res.json()) as NotionQueryResponse;
+    } catch (err) {
+      if (controller.signal.aborted) {
+        throw new Error(`Notion API request timed out after ${FETCH_TIMEOUT_MS}ms`);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
-
-    const data = (await res.json()) as NotionQueryResponse;
     allPages = allPages.concat(data.results || []);
     hasMore = data.has_more;
     nextCursor = data.next_cursor;
@@ -123,19 +146,41 @@ function getStatusFromPage(page: NotionPage): string {
 }
 
 // ─────────────────────────────────────────────
-// Cache (5 minutes)
+// Cache (5 minutes, stale-while-revalidate)
 // ─────────────────────────────────────────────
 
 let cachedStats: NotionDbStats | null = null;
 let cachedAt = 0;
-const CACHE_TTL_MS = 5 * 60 * 1000;
+// 侧边栏与首页会同时请求统计接口，共用同一个在途查询，避免各自翻一遍 Notion
+let inflight: Promise<NotionDbStats | null> | null = null;
+let lastFailureAt = 0;
 
+// fetchNotionDbStats 内部吞掉所有错误，后台刷新不会产生未处理的 rejection
+function refreshNotionDbStats(): Promise<NotionDbStats | null> {
+  if (!inflight) {
+    inflight = fetchNotionDbStats().finally(() => {
+      inflight = null;
+    });
+  }
+  return inflight;
+}
+
+/**
+ * 有缓存时总是立即返回（过期则后台刷新）；无缓存时等待查询。
+ * 查询失败后 FAILURE_TTL_MS 内不再重试，返回旧值或 null（null 表示数值未知）。
+ */
 export async function getNotionDbStats(): Promise<NotionDbStats | null> {
   const now = Date.now();
-  if (cachedStats && now - cachedAt < CACHE_TTL_MS) {
+  const inFailureBackoff = now - lastFailureAt < FAILURE_TTL_MS;
+  if (cachedStats) {
+    if (now - cachedAt >= CACHE_TTL_MS && !inFailureBackoff) void refreshNotionDbStats();
     return cachedStats;
   }
+  if (inFailureBackoff) return null;
+  return refreshNotionDbStats();
+}
 
+async function fetchNotionDbStats(): Promise<NotionDbStats | null> {
   const env = parseEnv();
   if (!env) return null;
 
@@ -161,7 +206,8 @@ export async function getNotionDbStats(): Promise<NotionDbStats | null> {
     };
 
     cachedStats = stats;
-    cachedAt = now;
+    cachedAt = Date.now();
+    lastFailureAt = 0;
     return stats;
   } catch (err) {
     // 之前 catch 静默吞错，导致 Dashboard totalArticlesNotion=0 难以排查
@@ -169,6 +215,7 @@ export async function getNotionDbStats(): Promise<NotionDbStats | null> {
       "[notion-stats] queryAllPages failed:",
       err instanceof Error ? `${err.message}` : String(err)
     );
+    lastFailureAt = Date.now();
     return null;
   }
 }

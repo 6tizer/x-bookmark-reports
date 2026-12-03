@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import type { BatchProgress, DashboardPipelineFour, PipelineStatus } from "@/types/api";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadError } from "@/components/dashboard/LoadError";
 // 统一按产品时区（Asia/Singapore）展示日期
 import { formatDateTime, formatTime } from "@/lib/format-date";
 import { hasMessage, useT, type MessageKey, type TFunction } from "@/lib/i18n";
@@ -24,6 +25,8 @@ interface PipelineProps {
   batchProgress: BatchProgress | null;
   isLoading: boolean;
   onRefreshProgress?: () => void;
+  error?: string | null;
+  onRetry?: () => void;
 }
 
 type NodeKey = keyof DashboardPipelineFour;
@@ -110,10 +113,16 @@ export function Pipeline({
   batchProgress,
   isLoading,
   onRefreshProgress,
+  error,
+  onRetry,
 }: PipelineProps) {
   const [selectedNode, setSelectedNode] = useState<NodeKey | null>(null);
   const [progressOpen, setProgressOpen] = useState(true);
   const t = useT();
+
+  if (!isLoading && !pipeline && error) {
+    return <LoadError message={error} onRetry={onRetry} />;
+  }
 
   if (isLoading || !pipeline) {
     return (
@@ -132,9 +141,10 @@ export function Pipeline({
   }
 
   const bp = batchProgress;
+  const skipped = bp?.skipped ?? 0;
   const pct =
     bp && bp.totalInBatch > 0
-      ? Math.min(100, Math.round(((bp.completed + bp.failed) / bp.totalInBatch) * 100))
+      ? Math.min(100, Math.round(((bp.completed + bp.failed + skipped) / bp.totalInBatch) * 100))
       : 0;
 
   return (
@@ -303,6 +313,7 @@ export function Pipeline({
               state: bp.isRunning ? t("dashboard.progress.running") : t("dashboard.progress.idle"),
               done: bp.completed,
               failed: bp.failed,
+              skipped,
               queued: bp.pending + bp.researching,
             })}
           </p>

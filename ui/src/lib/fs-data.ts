@@ -64,23 +64,88 @@ export function extractTweetIdFromDeepDraftFilename(file: string): string | null
   return m ? m[1] : null;
 }
 
-export function listDeepDraftTweetIds(): string[] {
-  if (!fs.existsSync(OUTPUT_DIR)) return [];
+// ─────────────────────────────────────────────
+// 按 stat 签名失效的模块级读缓存
+// ─────────────────────────────────────────────
+
+// Linux 的文件时间戳取自粗粒度时钟（毫秒级 tick，部分文件系统 1 秒），
+// 同一 tick 内的两次修改 mtime 相同。读取时刻距 mtime 不足该窗口的缓存一律不信任、重新读，
+// 这样任何后续修改都必然落在新的 mtime 上，缓存不会漏掉变化。
+const CACHE_SETTLE_MS = 2000;
+
+interface StatSig {
+  key: string;
+  mtimeMs: number;
+}
+
+function statSig(p: string): StatSig | null {
+  try {
+    const st = fs.statSync(p);
+    // ino 参与签名：Python 侧用 tmp + os.replace 原子写，每次写入都换 inode
+    return { key: `${st.mtimeMs}:${st.size}:${st.ino}`, mtimeMs: st.mtimeMs };
+  } catch {
+    return null;
+  }
+}
+
+interface SigCache<T> {
+  key: string;
+  readAt: number;
+  mtimeMs: number;
+  value: T;
+}
+
+function cacheHit<T>(c: SigCache<T> | null, sig: StatSig): c is SigCache<T> {
+  return !!c && c.key === sig.key && c.readAt - c.mtimeMs > CACHE_SETTLE_MS;
+}
+
+// output/ 目录里深度草稿文件名的快照（目录 mtime 在增删/重命名条目时变化）
+interface DeepDraftDirListing {
+  /** 所有 `bookmark-deep-*.md` 文件名，保持 readdir 顺序 */
+  files: string[];
+  /** 能解析出 tweet id 的草稿 id 列表（同一 id 多份草稿时会重复，与历史行为一致） */
+  ids: string[];
+  /** tweetId → 第一份匹配草稿的绝对路径（与原 readdir().find 的命中顺序一致） */
+  pathById: Map<string, string>;
+}
+
+const EMPTY_DRAFT_LISTING: DeepDraftDirListing = { files: [], ids: [], pathById: new Map() };
+let _draftDirCache: SigCache<DeepDraftDirListing> | null = null;
+
+function readDeepDraftDirListing(): DeepDraftDirListing {
+  const sig = statSig(OUTPUT_DIR);
+  if (!sig) return EMPTY_DRAFT_LISTING;
+  if (cacheHit(_draftDirCache, sig)) return _draftDirCache.value;
+  const readAt = Date.now();
+  const files: string[] = [];
   const ids: string[] = [];
+  const pathById = new Map<string, string>();
   for (const f of fs.readdirSync(OUTPUT_DIR)) {
     if (!f.startsWith(DEEP_DRAFT_PREFIX) || !f.endsWith(".md")) continue;
+    files.push(f);
     const id = extractTweetIdFromDeepDraftFilename(f);
-    if (id) ids.push(id);
+    if (!id) continue;
+    ids.push(id);
+    if (!pathById.has(id)) pathById.set(id, path.join(OUTPUT_DIR, f));
   }
-  return ids;
+  const value = { files, ids, pathById };
+  _draftDirCache = { key: sig.key, readAt, mtimeMs: sig.mtimeMs, value };
+  return value;
+}
+
+export function listDeepDraftTweetIds(): string[] {
+  return readDeepDraftDirListing().ids.slice();
+}
+
+function lookupDeepDraftPath(listing: DeepDraftDirListing, tweetId: string): string | null {
+  if (/^\d+$/.test(tweetId)) return listing.pathById.get(tweetId) ?? null;
+  // 非纯数字 id 走前缀匹配，保持与旧实现完全一致的命中规则
+  const match = listing.files.find((f) => f.startsWith(`${DEEP_DRAFT_PREFIX}${tweetId}-`));
+  return match ? path.join(OUTPUT_DIR, match) : null;
 }
 
 function findDeepDraftPathByTweetId(tweetId: string): string | null {
-  if (!fs.existsSync(OUTPUT_DIR)) return null;
-  const match = fs
-    .readdirSync(OUTPUT_DIR)
-    .find((f) => f.startsWith(`${DEEP_DRAFT_PREFIX}${tweetId}-`) && f.endsWith(".md"));
-  return match ? path.join(OUTPUT_DIR, match) : null;
+  return lookupDeepDraftPath(readDeepDraftDirListing(), tweetId);
 }
 
 // ─────────────────────────────────────────────
@@ -97,16 +162,24 @@ export type PipelineArticleEntry = {
   [k: string]: unknown;
 };
 
+let _pipelineStateCache: SigCache<Record<string, PipelineArticleEntry>> | null = null;
+
+/** 返回值是跨请求共享的缓存对象，调用方只读、不要修改。 */
 export function readPipelineArticles(): Record<string, PipelineArticleEntry> {
-  if (!fs.existsSync(PIPELINE_STATE_FILE)) return {};
+  const sig = statSig(PIPELINE_STATE_FILE);
+  if (!sig) return {};
+  if (cacheHit(_pipelineStateCache, sig)) return _pipelineStateCache.value;
+  const readAt = Date.now();
   try {
     const raw = JSON.parse(fs.readFileSync(PIPELINE_STATE_FILE, "utf-8")) as {
       articles?: Record<string, PipelineArticleEntry>;
     };
     const articles = raw.articles;
-    if (!articles || typeof articles !== "object") return {};
-    return articles;
+    const value = articles && typeof articles === "object" ? articles : {};
+    _pipelineStateCache = { key: sig.key, readAt, mtimeMs: sig.mtimeMs, value };
+    return value;
   } catch {
+    // 解析失败（如写到一半）不缓存，下次重读
     return {};
   }
 }
@@ -370,7 +443,22 @@ function normalizePipelineStatus(st: string | undefined): FsArticlePipelineStatu
 
 function countNotionFinishedUploaded(): number {
   // 与 getNotionFinishedSet 同一口径（过滤非数字 id）
-  return getNotionFinishedSet().size;
+  return readNotionFinishedSetCached().size;
+}
+
+// 一次请求内共享的只读快照：循环里的每篇文章都从这里取，不再各自读 state / readdir
+interface FsReadSnapshot {
+  pipeline: Record<string, PipelineArticleEntry>;
+  drafts: DeepDraftDirListing;
+  notionSet: Set<string>;
+}
+
+function takeReadSnapshot(): FsReadSnapshot {
+  return {
+    pipeline: readPipelineArticles(),
+    drafts: readDeepDraftDirListing(),
+    notionSet: readNotionFinishedSetCached(),
+  };
 }
 
 // ─────────────────────────────────────────────
@@ -443,15 +531,60 @@ export function listDraftBookmarks(
 // Articles — all deep drafts + pipeline / article-final
 // ─────────────────────────────────────────────
 
-// notionSet 可选参：listArticles 在循环外读一次共享，避免 642 次重复 IO；
-// 外部 getArticleById 不传时回落到 getNotionFinishedSet() 默认实现
+function resolveArticleStatus(
+  st: FsArticlePipelineStatus,
+  finalExists: boolean,
+  inNotion: boolean,
+): FsArticlePipelineStatus {
+  let statusOut = st;
+  if (st === "written" && !finalExists) statusOut = "researched";
+  // Stage 4：fs 数据层没有 pipeline 写入 uploaded，靠 notion-finished-state 升级
+  // B-ARTC-UPLOADED-NEVER-WRITTEN：pipeline state 永远停在 "written"，但 Notion 已上传
+  if (statusOut === "written" && inNotion) statusOut = "uploaded";
+  return statusOut;
+}
+
+// 列表排序/过滤/计数只需要的轻量字段：不读正文，只 stat 成品文件
+interface ArticleListRow {
+  id: string;
+  status: FsArticlePipelineStatus;
+  publishedAt: string;
+}
+
+// 口径必须与 buildFsArticleForTweetId 的 null 判断、status、publishedAt 保持一致
+function buildArticleListRow(tweetId: string, snap: FsReadSnapshot): ArticleListRow | null {
+  const entry = snap.pipeline[tweetId];
+  if (!entry && !lookupDeepDraftPath(snap.drafts, tweetId)) return null;
+  let finalStat: fs.Stats | null = null;
+  try {
+    finalStat = fs.statSync(path.join(ARTICLE_FINAL_DIR, `${tweetId}.md`));
+  } catch {
+    finalStat = null;
+  }
+  const publishedAt =
+    finalStat && finalStat.isFile()
+      ? new Date(finalStat.mtimeMs).toISOString()
+      : typeof entry?.updated_at === "string"
+        ? entry.updated_at
+        : new Date().toISOString();
+  const st = normalizePipelineStatus(entry?.status as string | undefined);
+  return {
+    id: tweetId,
+    status: resolveArticleStatus(st, finalStat !== null, snap.notionSet.has(tweetId)),
+    publishedAt,
+  };
+}
+
+function byPublishedAtDesc(a: { publishedAt: string }, b: { publishedAt: string }): number {
+  return new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime();
+}
+
 function buildFsArticleForTweetId(
   tweetId: string,
-  notionSet?: Set<string>,
+  snap: FsReadSnapshot = takeReadSnapshot(),
 ): FsArticle | null {
-  const _notionSet = notionSet ?? getNotionFinishedSet();
-  const pipeline = readPipelineArticles();
-  const entry = pipeline[tweetId];
+  const _notionSet = snap.notionSet;
+  const entry = snap.pipeline[tweetId];
   const st = normalizePipelineStatus(entry?.status as string | undefined);
 
   const finalPath = path.join(ARTICLE_FINAL_DIR, `${tweetId}.md`);
@@ -484,7 +617,7 @@ function buildFsArticleForTweetId(
     }
   }
 
-  const draftPath = findDeepDraftPathByTweetId(tweetId);
+  const draftPath = lookupDeepDraftPath(snap.drafts, tweetId);
   if (!draftPath && !entry) return null;
 
   if (!title && draftPath) {
@@ -503,18 +636,7 @@ function buildFsArticleForTweetId(
   title = title || tweetId;
   const lastError = typeof entry?.last_error === "string" ? entry.last_error : undefined;
 
-  let statusOut: FsArticlePipelineStatus = st;
-  if ((st === "written" || st === "uploaded") && fs.existsSync(finalPath)) {
-    statusOut = st;
-  } else if (st === "written" && !fs.existsSync(finalPath)) {
-    statusOut = "researched";
-  }
-
-  // Stage 4：fs 数据层没有 pipeline 写入 uploaded，靠 notion-finished-state 升级
-  // B-ARTC-UPLOADED-NEVER-WRITTEN：pipeline state 永远停在 "written"，但 Notion 已上传
-  if (statusOut === "written" && _notionSet.has(tweetId)) {
-    statusOut = "uploaded";
-  }
+  const statusOut = resolveArticleStatus(st, fs.existsSync(finalPath), _notionSet.has(tweetId));
 
   return {
     id: tweetId,
@@ -545,48 +667,63 @@ export function listArticles(
   hasMore: boolean;
   stats: { drafts: number; finished: number; failed: number };
 } {
-  const tweetIds = new Set(listDeepDraftTweetIds());
-  const pipeline = readPipelineArticles();
-  for (const k of Object.keys(pipeline)) {
+  const snap = takeReadSnapshot();
+  const tweetIds = new Set(snap.drafts.ids);
+  for (const k of Object.keys(snap.pipeline)) {
     tweetIds.add(k);
   }
 
-  const idList = Array.from(tweetIds);
-  // Stage 4：循环外读一次 notion finished set，共享给 buildFsArticleForTweetId，
-  // 避免 642 次重复读文件 + JSON parse + filter 的 perf hit
-  const notionSet = getNotionFinishedSet();
-  let articles: FsArticle[] = [];
-  for (const tid of idList) {
-    const a = buildFsArticleForTweetId(tid, notionSet);
-    if (a) articles.push(a);
+  // 插入顺序决定同 publishedAt 时的排序结果，必须与旧实现一致（先草稿 readdir 顺序，再 state 键）
+  let rows: ArticleListRow[] = [];
+  for (const tid of Array.from(tweetIds)) {
+    const r = buildArticleListRow(tid, snap);
+    if (r) rows.push(r);
   }
 
   // 页头口径：在 status/search 过滤前统计全局 drafts / finished / failed
-  const drafts = articles.length;
+  const drafts = rows.length;
   let finished = 0;
   let failed = 0;
-  for (const a of articles) {
-    if (a.status === "written" || a.status === "uploaded") finished++;
-    else if (a.status === "failed") failed++;
+  for (const r of rows) {
+    if (r.status === "written" || r.status === "uploaded") finished++;
+    else if (r.status === "failed") failed++;
   }
   const stats = { drafts, finished, failed };
 
   if (status) {
-    articles = articles.filter((a) => a.status === status);
+    rows = rows.filter((r) => r.status === status);
   }
-  if (search) {
-    const s = search.toLowerCase();
-    articles = articles.filter(
-      (a) =>
-        a.title.toLowerCase().includes(s) ||
-        a.content.toLowerCase().includes(s) ||
-        a.author?.toLowerCase().includes(s) ||
-        a.tags.some((t) => t.toLowerCase().includes(s))
-    );
-  }
-  articles.sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
-  const total = articles.length;
+
   const offset = (page - 1) * limit;
+  if (!search) {
+    // 无搜索：只为当前页读正文
+    rows.sort(byPublishedAtDesc);
+    const total = rows.length;
+    const items: FsArticle[] = [];
+    for (const r of rows.slice(offset, offset + limit)) {
+      const a = buildFsArticleForTweetId(r.id, snap);
+      if (a) items.push(a);
+    }
+    return { items, total, hasMore: page * limit < total, stats };
+  }
+
+  // 搜索要匹配全文，只能读全部候选的正文
+  const s = search.toLowerCase();
+  const articles: FsArticle[] = [];
+  for (const r of rows) {
+    const a = buildFsArticleForTweetId(r.id, snap);
+    if (!a || (status && a.status !== status)) continue;
+    if (
+      a.title.toLowerCase().includes(s) ||
+      a.content.toLowerCase().includes(s) ||
+      a.author?.toLowerCase().includes(s) ||
+      a.tags.some((t) => t.toLowerCase().includes(s))
+    ) {
+      articles.push(a);
+    }
+  }
+  articles.sort(byPublishedAtDesc);
+  const total = articles.length;
   const items = articles.slice(offset, offset + limit);
   return { items, total, hasMore: page * limit < total, stats };
 }
@@ -644,21 +781,15 @@ function countDeepDrafts(): { total: number; newThisWeek: number } {
   const weekMs = 7 * 24 * 60 * 60 * 1000;
   const cutoff = Date.now() - weekMs;
 
-  function scanDir(dir: string): void {
-    if (!fs.existsSync(dir)) return;
-    for (const f of fs.readdirSync(dir)) {
-      if (!f.startsWith(DEEP_DRAFT_PREFIX) || !f.endsWith(".md")) continue;
-      total++;
-      try {
-        const st = fs.statSync(path.join(dir, f));
-        if (st.mtimeMs >= cutoff) newThisWeek++;
-      } catch {
-        /* ignore */
-      }
+  for (const f of readDeepDraftDirListing().files) {
+    total++;
+    try {
+      const st = fs.statSync(path.join(OUTPUT_DIR, f));
+      if (st.mtimeMs >= cutoff) newThisWeek++;
+    } catch {
+      /* ignore */
     }
   }
-
-  scanDir(OUTPUT_DIR);
   return { total, newThisWeek };
 }
 
@@ -736,13 +867,12 @@ function readDeepRunState(): {
   }
 }
 
-function pipelineStageCounts(): {
+function pipelineStageCounts(articles: Record<string, PipelineArticleEntry>): {
   metadataDone: number;
   researched: number;
   written: number;
   uploaded: number;
 } {
-  const articles = readPipelineArticles();
   let metadataDone = 0;
   let researched = 0;
   let written = 0;
@@ -766,10 +896,11 @@ function pct(done: number, total: number): number {
 
 /** Four-node pipeline: Twitter → Deep → Rewrite → Notion */
 export function getPipelineStatus(): DashboardPipelineFour {
-  const { total: totalDrafts } = countDeepDrafts();
+  const snap = takeReadSnapshot();
+  const totalDrafts = snap.drafts.files.length;
   const auto = readAutoRunState();
   const deep = readDeepRunState();
-  const notionFinishedCount = countNotionFinishedUploaded();
+  const notionFinishedCount = snap.notionSet.size;
 
   const st = String(auto.status ?? "");
   const step = String(auto.step ?? "");
@@ -818,7 +949,7 @@ export function getPipelineStatus(): DashboardPipelineFour {
   }
 
   const denom = Math.max(totalDrafts, 1);
-  const sc = pipelineStageCounts();
+  const sc = pipelineStageCounts(snap.pipeline);
   const rewP = pct(sc.written, denom);
 
   // Stage 2: 全局进度（denom 改为 1584 总书签数）
@@ -826,7 +957,7 @@ export function getPipelineStatus(): DashboardPipelineFour {
   const denomGlobal = Math.max(totalBookmarks, 1);
   const rewPGlobal = pct(sc.written, denomGlobal);
 
-  const bp = getBatchProgress();
+  const bp = computeBatchProgress(snap);
   const articleSubRunning = bp.isRunning;
 
   // Rewrite 状态机：Idle + failed 时标 partial/failed，不再把进度中的管线误标为 running
@@ -885,14 +1016,21 @@ export function getPipelineStatus(): DashboardPipelineFour {
 }
 
 export function getBatchProgress(): BatchProgress {
-  const allIds = listDeepDraftTweetIds();
+  return computeBatchProgress(takeReadSnapshot());
+}
+
+function computeBatchProgress(snap: FsReadSnapshot): BatchProgress {
+  const allIds = snap.drafts.ids;
+  const allIdSet = new Set(allIds);
   const totalDraftCount = allIds.length;
-  const articles = readPipelineArticles();
+  const articles = snap.pipeline;
 
   let completed = 0;
   let failed = 0;
   let pending = 0;
   let researching = 0;
+  // skipped 是已确认重复/主动跳过的终态，不能算进排队中（B-PROGRESS-SKIPPED-AS-QUEUED）
+  let skipped = 0;
 
   const items: BatchProgressItem[] = [];
 
@@ -901,6 +1039,7 @@ export function getBatchProgress(): BatchProgress {
     const st = String(e?.status || "draft");
     if (st === "written" || st === "uploaded") completed++;
     else if (st === "failed") failed++;
+    else if (st === "skipped") skipped++;
     else if (st === "researched") researching++;
     else pending++;
 
@@ -908,8 +1047,8 @@ export function getBatchProgress(): BatchProgress {
       typeof e?.metadata === "object" && e.metadata && "title" in e.metadata
         ? String((e.metadata as { title?: string }).title || "")
         : undefined;
-    const draftPath = findDeepDraftPathByTweetId(tweetId);
     let updatedAt = String(e?.updated_at || "");
+    const draftPath = updatedAt ? null : lookupDeepDraftPath(snap.drafts, tweetId);
     if (!updatedAt && draftPath) {
       try {
         updatedAt = new Date(fs.statSync(draftPath).mtimeMs).toISOString();
@@ -928,10 +1067,11 @@ export function getBatchProgress(): BatchProgress {
   }
 
   for (const [tweetId, e] of Object.entries(articles)) {
-    if (allIds.includes(tweetId)) continue;
+    if (allIdSet.has(tweetId)) continue;
     const st = String(e.status || "draft");
     if (st === "written" || st === "uploaded") completed++;
     else if (st === "failed") failed++;
+    else if (st === "skipped") skipped++;
     else if (st === "researched") researching++;
     else pending++;
 
@@ -965,7 +1105,8 @@ export function getBatchProgress(): BatchProgress {
       age < RUN_WINDOW_MS &&
       st !== "written" &&
       st !== "uploaded" &&
-      st !== "failed"
+      st !== "failed" &&
+      st !== "skipped"
     ) {
       isRunning = true;
       currentTweetId = latest.tweetId;
@@ -977,7 +1118,7 @@ export function getBatchProgress(): BatchProgress {
 
   const totalInBatch = Math.max(totalDraftCount, items.length, 1);
   const avgMsPerArticle = 180000;
-  const remaining = Math.max(0, totalInBatch - completed - failed);
+  const remaining = Math.max(0, totalInBatch - completed - failed - skipped);
   const estimatedEnd =
     isRunning && remaining > 0
       ? new Date(Date.now() + remaining * avgMsPerArticle).toISOString()
@@ -992,6 +1133,7 @@ export function getBatchProgress(): BatchProgress {
     failed,
     pending,
     researching,
+    skipped,
     startedAt: latest?.updatedAt,
     estimatedEnd,
     items: items.slice(0, 100),
@@ -1080,19 +1222,32 @@ export function getArticleWrittenSet(): Set<string> {
 
 // 已上传 Notion 的 tweet id 集合（output/.notion-finished-state.json uploaded 数组）
 // 实际数据格式为 ["{tweetId}.md", ...]，需先 strip `.md` 后缀再过滤纯数字
-export function getNotionFinishedSet(): Set<string> {
-  if (!fs.existsSync(NOTION_FINISHED_STATE)) return new Set();
+let _notionFinishedCache: SigCache<Set<string>> | null = null;
+
+function readNotionFinishedSetCached(): Set<string> {
+  const sig = statSig(NOTION_FINISHED_STATE);
+  if (!sig) return new Set();
+  if (cacheHit(_notionFinishedCache, sig)) return _notionFinishedCache.value;
+  const readAt = Date.now();
   try {
     const raw = JSON.parse(fs.readFileSync(NOTION_FINISHED_STATE, "utf-8")) as { uploaded?: unknown };
-    if (!Array.isArray(raw.uploaded)) return new Set();
-    return new Set(
-      raw.uploaded
-        .map((x) => String(x).replace(/\.md$/i, ""))
-        .filter((x) => /^\d+$/.test(x))
-    );
+    const value = Array.isArray(raw.uploaded)
+      ? new Set(
+          raw.uploaded
+            .map((x) => String(x).replace(/\.md$/i, ""))
+            .filter((x) => /^\d+$/.test(x))
+        )
+      : new Set<string>();
+    _notionFinishedCache = { key: sig.key, readAt, mtimeMs: sig.mtimeMs, value };
+    return value;
   } catch {
     return new Set();
   }
+}
+
+export function getNotionFinishedSet(): Set<string> {
+  // 对外返回副本，调用方修改不会污染缓存
+  return new Set(readNotionFinishedSetCached());
 }
 
 // ─────────────────────────────────────────────

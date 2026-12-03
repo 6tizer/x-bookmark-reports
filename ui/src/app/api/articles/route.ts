@@ -11,6 +11,9 @@ import type { ApiResponse, Article, ArticleStatus, CreateArticleRequest, Paginat
 
 const logger = getLogger("agent");
 
+// 列表页不展示正文，只回传摘要；全文由 /api/articles/[id] 提供，搜索仍在服务端对全文进行
+const LIST_CONTENT_PREVIEW_CHARS = 300;
+
 // ── GET ─────────────────────────────────────
 export async function GET(
   request: Request
@@ -28,7 +31,7 @@ export async function GET(
       const items: Article[] = fsResult.items.map((a) => ({
         id: a.id,
         title: a.title,
-        content: a.content,
+        content: a.content.slice(0, LIST_CONTENT_PREVIEW_CHARS),
         status: a.status,
         createdAt: a.publishedAt,
         updatedAt: a.publishedAt,

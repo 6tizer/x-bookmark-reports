@@ -24,6 +24,7 @@ export async function GET(): Promise<NextResponse<ApiResponse<BatchProgress>>> {
           failed: 0,
           pending: 0,
           researching: 0,
+          skipped: 0,
           items: [],
         },
         error: { code: "INTERNAL_ERROR", message, detail: String(err) },

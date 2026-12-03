@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import type { DashboardStats, RettiwtStatus } from "@/types/api";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadError } from "@/components/dashboard/LoadError";
 // 统一按产品时区（Asia/Singapore）展示日期，不跟浏览器时区
 import { formatDate, formatDateTime } from "@/lib/format-date";
 import { useT, type TFunction } from "@/lib/i18n";
@@ -40,6 +41,8 @@ interface StatCardsProps {
   stats: DashboardStats | null;
   isLoading: boolean;
   rettiwt?: RettiwtStatus | null;
+  error?: string | null;
+  onRetry?: () => void;
 }
 
 function StatCard({
@@ -85,8 +88,12 @@ function StatCard({
   );
 }
 
-export function StatCards({ stats, isLoading, rettiwt }: StatCardsProps) {
+export function StatCards({ stats, isLoading, rettiwt, error, onRetry }: StatCardsProps) {
   const t = useT();
+
+  if (!isLoading && !stats && error) {
+    return <LoadError message={error} onRetry={onRetry} />;
+  }
 
   if (isLoading || !stats) {
     return (
@@ -142,9 +149,12 @@ export function StatCards({ stats, isLoading, rettiwt }: StatCardsProps) {
         <StatCard
           icon={<CloudUpload size={16} className="text-violet-500" />}
           label={t("dashboard.stat.inNotion")}
-          value={stats.totalArticlesNotion}
+          value={stats.notionStatsError ? "—" : stats.totalArticlesNotion}
           // Notion API 总记录含历史；本管线已上传来自 .notion-finished-state
-          subtext={t("dashboard.stat.inNotionSub", { count: stats.notionFinishedUploaded })}
+          subtext={t(
+            stats.notionStatsError ? "dashboard.stat.inNotionUnknown" : "dashboard.stat.inNotionSub",
+            { count: stats.notionFinishedUploaded }
+          )}
           trend="neutral"
         />
         <StatCard

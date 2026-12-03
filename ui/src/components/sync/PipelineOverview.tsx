@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { DashboardPipelineFour, PipelineStatus } from "@/types/api";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadError } from "@/components/dashboard/LoadError";
 // 统一按产品时区（Asia/Singapore）展示日期
 import { formatDateTime } from "@/lib/format-date";
 import { useT, type MessageKey } from "@/lib/i18n";
@@ -66,6 +67,7 @@ export function PipelineOverview() {
   const t = useT();
   const [pipeline, setPipeline] = useState<DashboardPipelineFour | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const fetchPipeline = useCallback(async () => {
     try {
@@ -73,19 +75,32 @@ export function PipelineOverview() {
       const json = await res.json();
       if (json.success && json.data?.pipeline) {
         setPipeline(json.data.pipeline);
+        setError(null);
+      } else {
+        setError(json.error?.message || `HTTP ${res.status}`);
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      // 已有数据时保留旧数据继续展示；首次就失败则显示错误态，而不是永久骨架屏
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsLoading(false);
     }
   }, []);
+
+  const retry = useCallback(() => {
+    setIsLoading(true);
+    void fetchPipeline();
+  }, [fetchPipeline]);
 
   useEffect(() => {
     fetchPipeline();
     const timer = setInterval(fetchPipeline, 30_000);
     return () => clearInterval(timer);
   }, [fetchPipeline]);
+
+  if (!isLoading && !pipeline && error) {
+    return <LoadError message={error} onRetry={retry} />;
+  }
 
   if (isLoading || !pipeline) {
     return (

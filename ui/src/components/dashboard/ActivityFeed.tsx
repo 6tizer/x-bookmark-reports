@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import type { ActivityItem, ActivityType, ActivityAction } from "@/types/api";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { LoadError } from "@/components/dashboard/LoadError";
 import { hasMessage, useT, type MessageKey, type TFunction } from "@/lib/i18n";
 
 /** fs-state 派生的运行事件按 type + action 翻译；DB 里的历史日志是数据，原样显示 */
@@ -32,6 +33,8 @@ function activityMessage(activity: ActivityItem, t: TFunction): string {
 interface ActivityFeedProps {
   activities: ActivityItem[];
   isLoading: boolean;
+  error?: string | null;
+  onRetry?: () => void;
 }
 
 const typeIcon: Record<ActivityType, React.ReactNode> = {
@@ -81,8 +84,12 @@ function formatTime(dateStr: string, t: TFunction): string {
   return t("dashboard.time.justNow");
 }
 
-export function ActivityFeed({ activities, isLoading }: ActivityFeedProps) {
+export function ActivityFeed({ activities, isLoading, error, onRetry }: ActivityFeedProps) {
   const t = useT();
+
+  if (!isLoading && error) {
+    return <LoadError message={error} onRetry={onRetry} />;
+  }
 
   if (isLoading) {
     return (

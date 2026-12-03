@@ -101,6 +101,8 @@ export interface DashboardStats {
   /** 本管线已上传（.notion-finished-state.json） */
   notionFinishedUploaded: number;
   pendingRewrite: number;             // = pendingRewriteGlobal
+  /** true：Notion 查询失败或未配置，totalArticlesNotion / notionTotalUploaded 的 0 是占位、数值未知 */
+  notionStatsError?: boolean;
 }
 
 export interface RettiwtStatus {
@@ -449,6 +451,8 @@ export interface BatchProgress {
   failed: number;
   pending: number;
   researching: number;
+  /** 已确认重复/主动跳过的终态篇数，不计入 pending */
+  skipped?: number;
   startedAt?: string;
   estimatedEnd?: string;
   items: BatchProgressItem[];
@@ -646,3 +650,15 @@ export interface NetworkProfile {
   last_good?: { mode: string; proxy: string | null };
 }
 
+
+// ─────────────────────────────────────────────
+// Bookmark list data source
+// ─────────────────────────────────────────────
+
+/** 书签数据来源：fs = bookmarks.json + output/ 文件（只读视图）；db = SQLite bookmarks 表 */
+export type BookmarkDataSource = "fs" | "db";
+
+/** GET /api/bookmarks 的 data：在分页结构上追加数据来源，前端据此隐藏只在 DB 模式可用的操作 */
+export interface BookmarkListResponse extends PaginatedResponse<BookmarkV2> {
+  dataSource?: BookmarkDataSource;
+}
