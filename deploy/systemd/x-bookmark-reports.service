@@ -1,0 +1,31 @@
+# x-bookmark-reports 流水线：同步书签 → 深度报告 → 成品文章 → 上传 Notion。
+# 由 x-bookmark-reports.timer 定时触发，也可以手动跑一轮：
+#   systemctl --user start x-bookmark-reports.service
+#
+# 本文件是模板：仓库路径等占位符由 deploy/install_systemd.sh 换成本机实际值后再安装，
+# 不要直接复制到 systemd 目录。
+
+[Unit]
+Description=x-bookmark-reports pipeline (sync, deep report, article, Notion upload)
+
+[Service]
+Type=oneshot
+WorkingDirectory=@REPO_DIR@
+# 开机后补跑时网络可能还没好，先等 DNS 可用（最多约 60 秒）；等不到也照常往下走，
+# 由 auto_run.sh 的 Step 0 网络检测决定是否记为失败
+# （systemd 会对命令行做 $ 变量替换，所以 shell 里的 $ 要写成 $$）
+ExecStartPre=/bin/sh -c 'for i in $$(seq 1 30); do getent hosts api.notion.com >/dev/null 2>&1 && exit 0; sleep 2; done; exit 0'
+ExecStart=/bin/bash @REPO_DIR@/auto_run.sh
+# 与 macOS launchd 的 StandardOutPath 用法一致：auto_run.sh 发现 stdout 就是日志文件时不会重复写
+StandardOutput=append:@REPO_DIR@/logs/bookmark-auto.log
+StandardError=append:@REPO_DIR@/logs/bookmark-auto.log
+# 最小化系统不一定有 en_US.UTF-8，C.UTF-8 一定有；脚本里的中文日志需要 UTF-8 环境
+Environment=LANG=C.UTF-8
+Environment=NO_PROXY=127.0.0.1,localhost,::1
+Environment=NODE_USE_ENV_PROXY=1
+# rettiwt 的 shebang 靠 PATH 找 node；node 不在系统目录时（nvm / fnm 等）需要显式加进来
+Environment=PATH=@NODE_DIR@:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# 流水线里的 python 统一用仓库虚拟环境（系统 python 没有 requests / dotenv）
+Environment=AUTO_RUN_PYTHON3=@REPO_DIR@/.venv/bin/python3
+# 积压多时一轮可能跑很久，不设超时
+TimeoutStartSec=infinity

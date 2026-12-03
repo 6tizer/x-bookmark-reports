@@ -1,7 +1,8 @@
 "use client";
 
 /**
- * ScheduleSettings — launchd management (presets + load/unload) and last run status
+ * ScheduleSettings — 定时任务管理（预设切换 + 加载/卸载）与上次运行状态。
+ * macOS 上是 launchd，Linux 服务器上是 systemd timer；接口相同，文案按后端返回的 scheduler 字段切换。
  */
 
 import { useState, useEffect, useCallback } from "react";
@@ -31,6 +32,8 @@ interface LaunchdScheduleInfo {
   loaded: boolean;
   plistPath: string;
   plistName: string;
+  /** 后端实际使用的定时器类型；旧版后端不返回该字段，按 launchd 处理 */
+  scheduler?: "launchd" | "systemd";
   schedule: {
     type: "calendar" | "interval" | "unknown";
     intervals?: Array<{ hour?: number; minute?: number }>;
@@ -72,6 +75,8 @@ export function ScheduleSettings({ settings, isSaving, onSave }: ScheduleSetting
   const [applyingPreset, setApplyingPreset] = useState<string | null>(null);
   // 预设切换后展示的提示消息（成功 / 失败）
   const [presetMessage, setPresetMessage] = useState<string | null>(null);
+  // Linux 服务器部署时显示 systemd 的标题、说明和单元文件路径
+  const isSystemd = launchdSchedule?.scheduler === "systemd";
 
   useEffect(() => {
     fetchStatus();
@@ -259,14 +264,18 @@ export function ScheduleSettings({ settings, isSaving, onSave }: ScheduleSetting
       <div className="rounded-lg border border-border bg-card p-4 space-y-4">
         <div className="flex items-center gap-2">
           <Terminal size={16} className="text-twitter-blue" />
-          <h3 className="text-sm font-semibold text-foreground">{t("settings.schedule.launchdTitle")}</h3>
+          <h3 className="text-sm font-semibold text-foreground">
+            {t(isSystemd ? "settings.schedule.systemdTitle" : "settings.schedule.launchdTitle")}
+          </h3>
         </div>
-        <p className="text-[11px] text-muted-foreground">{t("settings.schedule.launchdDesc")}</p>
+        <p className="text-[11px] text-muted-foreground">
+          {t(isSystemd ? "settings.schedule.systemdDesc" : "settings.schedule.launchdDesc")}
+        </p>
 
         {/* 当前调度（只读） */}
         {(launchdSchedule?.plistPath || scheduleStatus?.launchdPlistPath) && (
           <div className="text-[11px] text-muted-foreground font-mono">
-            {t("settings.schedule.plistPath", {
+            {t(isSystemd ? "settings.schedule.unitPath" : "settings.schedule.plistPath", {
               path: launchdSchedule?.plistPath ?? scheduleStatus?.launchdPlistPath ?? "",
             })}
           </div>

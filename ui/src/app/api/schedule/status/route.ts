@@ -9,6 +9,8 @@ import * as path from "path";
 import { execSync } from "child_process";
 import { getRepoRoot } from "@/lib/repo-root";
 import type { ApiResponse } from "@/types/api";
+// Linux 服务器上定时器是 systemd timer，macOS 上是 launchd
+import { getSchedulerKind, getSystemdTimerStatus } from "@/lib/systemd-timer";
 
 export const dynamic = "force-dynamic";
 
@@ -37,6 +39,16 @@ function readAutoRunState(): Record<string, unknown> {
 }
 
 function checkLaunchdStatus(): { loaded: boolean; plistPath: string | null } {
+  // Linux 部署：返回 systemd timer 的状态与单元文件路径（字段名沿用 launchd，前端契约不变）
+  if (getSchedulerKind() === "systemd") {
+    try {
+      const timer = getSystemdTimerStatus();
+      return timer ? { loaded: timer.loaded, plistPath: timer.unitPath } : { loaded: false, plistPath: null };
+    } catch {
+      return { loaded: false, plistPath: null };
+    }
+  }
+
   const repoRoot = getRepoRoot();
   const homeDir = process.env.HOME || "~";
   const agentsDir = path.join(homeDir, "Library", "LaunchAgents");

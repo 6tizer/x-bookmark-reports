@@ -1,0 +1,23 @@
+# x-bookmark-reports 流水线的定时器，默认每 3 小时触发一次。
+# 本文件是模板，由 deploy/install_systemd.sh 渲染后安装。
+
+[Unit]
+Description=Run the x-bookmark-reports pipeline on a schedule
+
+[Timer]
+# 每个触发点写一行。时区后缀与产品时区（APP_TIMEZONE）一致，触发时刻不受服务器本机时区影响。
+# Dashboard 的「调度」设置页会改写下面这些 OnCalendar 行，其余设置保持不变。
+OnCalendar=*-*-* 00:00:00 @APP_TIMEZONE@
+OnCalendar=*-*-* 03:00:00 @APP_TIMEZONE@
+OnCalendar=*-*-* 06:00:00 @APP_TIMEZONE@
+OnCalendar=*-*-* 09:00:00 @APP_TIMEZONE@
+OnCalendar=*-*-* 12:00:00 @APP_TIMEZONE@
+OnCalendar=*-*-* 15:00:00 @APP_TIMEZONE@
+OnCalendar=*-*-* 18:00:00 @APP_TIMEZONE@
+OnCalendar=*-*-* 21:00:00 @APP_TIMEZONE@
+# 关机或停机期间错过的触发，开机后补跑一次
+Persistent=true
+Unit=x-bookmark-reports.service
+
+[Install]
+WantedBy=timers.target

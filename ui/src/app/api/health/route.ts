@@ -19,6 +19,8 @@ import type { ApiResponse, LogComponent } from "@/types/api";
 // 下一次触发时刻按产品时区（Asia/Singapore）计算，不依赖 Node 进程所在机器的时区
 import { formatDateTime, localHourMinute } from "@/lib/format-date";
 import healthMessages from "@/lib/i18n/messages/health";
+// Linux 服务器上定时器是 systemd timer，macOS 上是 launchd
+import { getSchedulerKind, getSystemdTimerStatus } from "@/lib/systemd-timer";
 
 export const dynamic = "force-dynamic";
 
@@ -153,6 +155,19 @@ function formatNextTrigger(intervals: Array<{ hour: number; minute: number }>): 
 }
 
 function checkLaunchd(): { loaded: boolean; nextTrigger: string | null } {
+  // Linux 部署：读 systemd timer 的状态。返回字段沿用 launchd 的命名，前端契约不变；
+  // 「停摆告警」依赖这里的 loaded，所以 Linux 上必须如实返回，否则告警永远不触发。
+  if (getSchedulerKind() === "systemd") {
+    try {
+      const timer = getSystemdTimerStatus();
+      if (!timer) return { loaded: false, nextTrigger: null };
+      const intervals = timer.schedule.type === "calendar" ? timer.schedule.intervals ?? [] : [];
+      return { loaded: timer.loaded, nextTrigger: formatNextTrigger(intervals) };
+    } catch {
+      return { loaded: false, nextTrigger: null };
+    }
+  }
+
   try {
     let loaded = false;
     const candidates = discoverLaunchdCandidates();

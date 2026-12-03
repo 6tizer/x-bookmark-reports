@@ -6,7 +6,8 @@
 #   bash auto_run.sh          # 正常运行（网络检测 + 增量同步 + 深度报告 + 成品文章 + Notion 上传）
 #   bash auto_run.sh --force  # 跳过网络检测，沿用 cache/network_profile.json 上次结果
 #
-# 被 launchd 定时调用。运行状态写入 output/auto_run_state.json，日志写入 logs/bookmark-auto.log。
+# 被 launchd（macOS）或 systemd timer（Linux，模板见 deploy/systemd/）定时调用。
+# 运行状态写入 output/auto_run_state.json，日志写入 logs/bookmark-auto.log。
 # 单实例锁（B-AUTO-RUN-NO-LOCK）：output/auto_run.lock；第二实例立即 SKIP 退出，不改 auto_run_state.json。
 #
 # 新管线流程（5 步 + 可选对账）:
@@ -28,7 +29,8 @@ LOG_FILE="$SCRIPT_DIR/logs/bookmark-auto.log"
 SYNC_LOG="$PROJECT_ROOT/twitter_data/sync_log.txt"
 # 代理不再写死：Step 0 由 bin/network_doctor.py 检测后决定（空串 = 直连），见 apply_proxy_env
 PROXY_URL=""
-PYTHON3="/usr/bin/python3"
+# 默认用系统 python（macOS 上已装 requests / dotenv）；可用环境变量 AUTO_RUN_PYTHON3 指定别的解释器
+PYTHON3="${AUTO_RUN_PYTHON3:-/usr/bin/python3}"
 NETWORK_DOCTOR="$SCRIPT_DIR/bin/network_doctor.py"
 
 # 让 Node 原生 fetch（rettiwt 的 x-client-transaction-id）读取 HTTPS_PROXY；详见 sync_bookmarks.sh 注释
@@ -49,6 +51,11 @@ export LANG="${LANG:-en_US.UTF-8}"
 export PATH="${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:${PATH:-/usr/bin:/bin}"
 # article_pipeline.py 需要 openai 包，用 .venv 的 python
 VENV_PYTHON3="$SCRIPT_DIR/.venv/bin/python3"
+# Linux 服务器的系统 python 通常没有 requests / dotenv（PEP 668 也不允许全局 pip 安装），
+# coordinator.py 会因缺依赖直接失败；检测到缺依赖且 .venv 存在时，自动改用 .venv 的解释器
+if ! "$PYTHON3" -c 'import requests, dotenv' >/dev/null 2>&1 && [ -x "$VENV_PYTHON3" ]; then
+    PYTHON3="$VENV_PYTHON3"
+fi
 
 # ========== 工具函数 ==========
 
@@ -217,11 +224,18 @@ acquire_lock() {
 mkdir -p "$(dirname "$LOG_FILE")"
 # macOS 上 /dev/stdout 的设备号来自 devfs，[ /dev/stdout -ef 文件 ] 恒为假，只能比 inode；
 # $(...) 里的 stdout 是捕获管道，先把真正的 stdout 复制到 fd 3 再 stat
+#
+# 取 inode 的写法两个平台不同：GNU stat（Linux）用 -c，BSD stat（macOS）用 -f。
+# 必须先试 GNU 写法：BSD stat 不认 -c 会直接报错，这时再退回 BSD 写法。
+# 顺序反过来不行：GNU stat 的 -f 是「查看文件系统信息」，不报错但输出的不是 inode。
+_file_inode() {
+    stat -L -c '%i' "$1" 2>/dev/null || stat -L -f '%i' "$1" 2>/dev/null || true
+}
 STDOUT_IS_LOG=0
 exec 3>&1
-_STDOUT_INODE="$(stat -L -f %i /dev/fd/3 2>/dev/null || true)"
+_STDOUT_INODE="$(_file_inode /dev/fd/3)"
 exec 3>&-
-if [ -n "$_STDOUT_INODE" ] && [ "$_STDOUT_INODE" = "$(stat -L -f %i "$LOG_FILE" 2>/dev/null || true)" ]; then
+if [ -n "$_STDOUT_INODE" ] && [ "$_STDOUT_INODE" = "$(_file_inode "$LOG_FILE")" ]; then
     STDOUT_IS_LOG=1
 fi
 # 记录开始时间用于历史 duration（PR-3 Commit 5）；SKIP 路径也要用

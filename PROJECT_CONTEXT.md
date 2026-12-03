@@ -13,12 +13,14 @@
 │   └── bookmarks.json          ← 书签数据源（主数据，不提交 git）
 ├── sync_bookmarks.sh            ← 书签同步脚本（rettiwt-api v7）
 └── x-bookmark-reports/         ← 本系统根目录
-    ├── auto_run.sh              ← launchd 定时脚本（每 3 小时）
+    ├── auto_run.sh              ← 定时脚本（每 3 小时；macOS 由 launchd、Linux 由 systemd timer 触发）
     ├── Open Dashboard UI.command ← 双击启动 Next.js UI（macOS）
     ├── bin/
     │   ├── coordinator.py       ← 深度报告生成主入口
     │   ├── article_pipeline.py  ← 成品文章管线 CLI
-    │   └── upload_to_notion.py  ← Notion 上传脚本（含去重保护）
+    │   ├── upload_to_notion.py  ← Notion 上传脚本（含去重保护）
+    │   └── migration_preflight.py ← 换机器前后的状态核对（快照 / 对照）
+    ├── deploy/                  ← Linux 服务器部署：install_systemd.sh + systemd 单元模板
     ├── lib/
     │   ├── config.py
     │   ├── coordinator.py
@@ -62,7 +64,7 @@
 ## 二、书签数据详情（bookmarks.json）
 
 - **路径**：`/Users/<user>/work/Cursor/Twitter Bookmark/twitter_data/bookmarks.json`
-- **格式**：JSON 数组，当前约 **1584 条**书签记录（每次 sync 追加到数组头部）
+- **格式**：JSON 数组，2026-12-03 为 **2968 条**书签记录（每次 sync 追加到数组头部，按 id 去重）
 - **排序**：数组靠前 ≈ 最近加入的书签，不严格按时间排序
 
 ### 字段说明
@@ -191,7 +193,7 @@ Step 4: .venv/bin/python3 bin/upload_to_notion.py --mode finished --live
 | Python（系统） | 3.9.6（`/usr/bin/python3`，用于 coordinator / upload） |
 | Python（venv） | `/Users/.../x-bookmark-reports/.venv/bin/python3`（3.12，含 openai，用于 article_pipeline） |
 | Node.js | v24.14.0 |
-| rettiwt-api | v7.1.4（全局，`~/.local/bin/rettiwt`，书签同步用） |
+| rettiwt-api | v7.1.5（全局，`~/.local/bin/rettiwt`，书签同步用） |
 | gh CLI | v2.89.0（已认证 GitHub CLI） |
 | 代理 | `http://127.0.0.1:7897`（在 `.env` 中配置） |
 
@@ -226,7 +228,12 @@ Step 4: .venv/bin/python3 bin/upload_to_notion.py --mode finished --live
 
 ---
 
-## 八、launchd 定时任务
+## 八、定时任务（macOS launchd / Linux systemd）
+
+> macOS 的 LaunchAgent 只有用户登录图形界面后才运行；开了磁盘加密的机器重启后要等人输入密码，
+> 期间流水线与 Dashboard 都停摆（见 BUGS.md B-LAUNCHAGENT-NEEDS-LOGIN）。Linux 服务器用 systemd 用户级单元可避免。
+
+### macOS（launchd）
 
 - **Plist**：`~/Library/LaunchAgents/com.x-bookmark-reports.auto-run.plist`
 - **脚本**：`auto_run.sh`（项目根目录）
@@ -241,6 +248,22 @@ launchctl load ~/Library/LaunchAgents/com.x-bookmark-reports.auto-run.plist
 launchctl list | grep bookmark
 tail -f logs/bookmark-auto.log     # 实时查看日志
 cat output/auto_run_state.json     # 查看最近一次状态
+```
+
+### Linux 服务器（systemd 用户级单元）
+
+- **模板**：`deploy/systemd/`（流水线 `x-bookmark-reports.service` + `.timer`，Dashboard `x-bookmark-reports-dashboard.service`）
+- **安装**：`bash deploy/install_systemd.sh`（渲染到 `~/.config/systemd/user/`；默认不启用定时器）；需管理员执行一次 `loginctl enable-linger <用户>`
+- **触发点**：timer 里每个触发点一行 `OnCalendar=*-*-* HH:MM:00 <APP_TIMEZONE>`，`Persistent=true` 会在开机后补跑错过的一次
+- **解释器**：`auto_run.sh` 的 `PYTHON3` 可用 `AUTO_RUN_PYTHON3` 指定；系统 python 缺 requests / dotenv 时自动改用 `.venv`
+- **Dashboard**：`ui/src/lib/systemd-timer.ts` 提供 systemd 后端；`/api/health`、`/api/schedule/launchd`、`/api/schedule/status` 在 Linux 上读写 timer，路由与响应结构不变（多一个 `scheduler` 字段）
+- **换机器**：先 `bin/migration_preflight.py --snapshot`（旧机器），数据拷完后 `--verify`（新机器）通过才能启用定时器；两台机器不能同时跑
+
+管理命令：
+```bash
+systemctl --user list-timers x-bookmark-reports.timer     # 下一次触发时间
+systemctl --user start x-bookmark-reports.service         # 手动跑一轮
+systemctl --user restart x-bookmark-reports-dashboard.service
 ```
 
 ---

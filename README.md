@@ -17,7 +17,8 @@
 [快速开始](#-快速开始) •
 [环境配置](#️-环境配置) •
 [命令行手册](#-命令行手册) •
-[定时与运维](#-定时任务与运维保障)
+[定时与运维](#-定时任务与运维保障) •
+[Linux 服务器部署](#-linux-服务器部署systemd)
 
 </div>
 
@@ -157,7 +158,7 @@ bash auto_run.sh --force
 
 ```text
 x-bookmark-reports/
-├── auto_run.sh                        # launchd 定时任务总入口（单实例目录锁 + 4 步流水线）
+├── auto_run.sh                        # 定时任务总入口（launchd / systemd 共用；单实例目录锁 + 4 步流水线）
 ├── Open Dashboard UI.command          # macOS 双击启动 Dashboard 脚本
 ├── bin/
 │   ├── coordinator.py                 # Step 2: 深度报告生成 CLI
@@ -165,7 +166,11 @@ x-bookmark-reports/
 │   ├── upload_to_notion.py            # Step 4: Notion 上传 CLI（source_url 查重 + 分块写入）
 │   ├── reconcile_official_bookmarks.py# Step 1.5: X 官方 API 书签差集对账与回填脚本
 │   ├── reconcile_deep_state.py        # 深度报告状态文件与磁盘/归档目录对账工具
-│   └── backfill_notion_pubdate.py     # Notion 历史页面「发布时间」时区校准回填工具
+│   ├── backfill_notion_pubdate.py     # Notion 历史页面「发布时间」时区校准回填工具
+│   └── migration_preflight.py         # 换机器前后的状态核对（快照 / 对照，防止状态丢失触发大规模重跑）
+├── deploy/
+│   ├── install_systemd.sh             # 渲染并安装 systemd 用户级单元（Linux 服务器部署）
+│   └── systemd/                       # 流水线 service / timer 与 Dashboard service 模板
 ├── lib/
 │   ├── config.py                      # 环境变量与全局配置中心
 │   ├── tz.py                          # 产品统一时区工具（默认 Asia/Singapore）
@@ -187,7 +192,7 @@ x-bookmark-reports/
 ├── ui/                                # Next.js 14 Dashboard (App Router + Tailwind + SQLite)
 │   ├── src/app/                       # 页面与 API Routes (/api/health, /api/settings, /api/articles...)
 │   ├── src/components/                # UI 组件（HealthBanner, LLMSettings, PipelineOverview...）
-│   ├── src/lib/                       # 文件系统数据层 (fs-data.ts)、配置 (config.ts)、时区与 Notion 统计
+│   ├── src/lib/                       # 文件系统数据层 (fs-data.ts)、配置 (config.ts)、时区与 Notion 统计、systemd 定时器后端 (systemd-timer.ts)
 │   └── src/types/                     # 前后端共享 TypeScript 契约 (api.ts)
 ├── docs/                              # 审计报告与变更日志 (CHANGELOG.md)
 ├── output/                            # [gitignore] 深度草稿、成品文章 (article-final/) 与状态文件
@@ -354,6 +359,68 @@ launchctl unload ~/Library/LaunchAgents/com.xbookmarkreports.dashboard.plist
 cd ui && npm run build && rm -rf .next/cache/fetch-cache && cd ..
 launchctl load ~/Library/LaunchAgents/com.xbookmarkreports.dashboard.plist
 ```
+
+---
+
+## 🐧 Linux 服务器部署（systemd）
+
+macOS 上的 `launchd` 任务只有在用户登录图形界面后才运行；开启了磁盘加密的机器重启后要等人输入密码，期间流水线和 Dashboard 都不工作。放到 Linux 服务器上用 systemd 用户级单元运行，开机即启动，停机期间错过的触发会在开机后补跑一次。
+
+代码两种环境通用：`auto_run.sh` 自动适配 GNU / BSD 工具，Dashboard 在 Linux 上改读 systemd timer（调度设置页、健康检查的停摆告警照常可用）。
+
+### 1. 准备环境
+
+```bash
+# 仓库放在不含空格的目录，保持与本机相同的相对结构：
+#   <base>/sync_bookmarks.sh  <base>/.env.twitter  <base>/twitter_data/  <base>/x-bookmark-reports/
+sudo apt install -y jq git ca-certificates python3-venv        # Node.js 另行安装（建议与原机器同一大版本）
+
+cd <base>/x-bookmark-reports
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+npm install -g --prefix "$HOME/.local" rettiwt-api              # 同步脚本固定使用 ~/.local/bin/rettiwt
+cd ui && npm ci && npm run build && cd ..                       # 安装依赖与运行 Dashboard 必须用同一个 node
+```
+
+### 2. 搬数据并核对
+
+需要从原机器拷贝的内容都不在 Git 里：`output/`（含三个状态文件与 `归档/`）、`cache/`、`ui/data/`、`.env`、上层目录的 `.env.twitter` 与 `twitter_data/`。`.venv`、`node_modules`、`.next` 不要拷，在新机器上重建。
+
+```bash
+# 原机器：先停掉定时任务，再生成快照（写在 output/ 下，会跟着数据一起拷走）
+python3 bin/migration_preflight.py --snapshot
+
+# 新机器：数据拷完后核对。数字一致且环境就绪才返回 0
+.venv/bin/python3 bin/migration_preflight.py --verify output/.migration-snapshot.json
+```
+
+> ⚠️ **核对不通过不要启用定时器。** 流水线靠状态文件判断哪些书签处理过，状态没搬全会把几千条书签当成新的重新生成、重新成文，白白消耗各家 API 额度。
+
+`.env` 里写死的本机绝对路径（如 `ARTICLES_DIR`）要改成新机器的路径，核对脚本会逐个提示。服务器能直连 X / Notion 时 `PROXY` 可留空。
+
+### 3. 安装服务
+
+```bash
+bash deploy/install_systemd.sh                       # 渲染并安装单元文件，不启用任何服务
+sudo loginctl enable-linger "$USER"                  # 让用户级服务在没人登录时也运行（只需一次）
+bash deploy/install_systemd.sh --enable-dashboard    # 启动 Dashboard（默认只监听 127.0.0.1:3001）
+bash deploy/install_systemd.sh --enable-timer        # 切换当天：确认原机器已停后再启用流水线定时器
+```
+
+> ⚠️ **两台机器不能同时跑流水线。** 它们会写同一个 Notion 库，各自的状态文件也会分叉。
+
+Dashboard 没有登录鉴权，默认只监听回环地址。需要远程访问时用内网隧道转发，不要绑到公网网卡或开放防火墙端口。
+
+### 4. 日常运维
+
+| 操作 | 命令 |
+| :--- | :--- |
+| 查看定时器与下一次触发时间 | `systemctl --user list-timers x-bookmark-reports.timer` |
+| 手动跑一轮 | `systemctl --user start x-bookmark-reports.service` |
+| 查看运行日志 | `tail -f logs/bookmark-auto.log` |
+| 重启 Dashboard（前端更新后先 `npm run build`） | `systemctl --user restart x-bookmark-reports-dashboard.service` |
+| 暂停 / 恢复定时运行 | `systemctl --user disable --now x-bookmark-reports.timer` / `enable --now` |
+
+定时器每个触发点一行 `OnCalendar=*-*-* HH:MM:00 <时区>`，时区后缀取 `APP_TIMEZONE`，触发时刻不受服务器本机时区影响。可用环境变量调整 Dashboard 的行为：`XBR_SYSTEMD_TIMER`（单元名，默认 `x-bookmark-reports.timer`）、`XBR_SYSTEMD_SCOPE=system`（改用系统级单元，此时 Dashboard 只能读状态）、`XBR_SCHEDULER=launchd|systemd`（强制指定定时器类型）。
 
 ---
 

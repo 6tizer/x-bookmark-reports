@@ -2,6 +2,9 @@
  * GET  /api/schedule/launchd — 读取 plist 调度配置与 loaded 状态
  * POST /api/schedule/launchd — Load/unload the launchd plist for scheduled runs
  * PUT  /api/schedule/launchd — 切换调度预设（修改 plist 并 reload）
+ *
+ * Linux 服务器部署时定时器是 systemd timer：三个方法都会转到 @/lib/systemd-timer，
+ * 路由路径与响应结构保持不变（plistPath / plistName 分别是 timer 单元文件路径与单元名）。
  */
 
 import { NextResponse } from "next/server";
@@ -11,6 +14,15 @@ import * as path from "path";
 import { getRepoRoot } from "@/lib/repo-root";
 import { getLogger } from "@/lib/logger";
 import type { ApiResponse } from "@/types/api";
+import {
+  SystemdTimerError,
+  applySystemdIntervals,
+  getSchedulerKind,
+  getSystemdTimerStatus,
+  setSystemdTimerEnabled,
+  type SchedulerKind,
+  type SystemdTimerStatus,
+} from "@/lib/systemd-timer";
 
 export const dynamic = "force-dynamic";
 
@@ -57,6 +69,27 @@ interface LaunchdStatusData {
   plistPath: string;
   plistName: string;
   schedule: LaunchdSchedule;
+  /** 实际使用的定时器类型，前端据此显示 launchd 或 systemd 的文案 */
+  scheduler?: SchedulerKind;
+}
+
+/** systemd timer 状态 → 与 launchd 相同的响应结构 */
+function systemdStatusData(timer: SystemdTimerStatus): LaunchdStatusData {
+  return {
+    loaded: timer.loaded,
+    plistPath: timer.unitPath,
+    plistName: timer.unitName,
+    schedule: timer.schedule,
+    scheduler: "systemd",
+  };
+}
+
+/** systemd 分支的统一错误响应：找不到单元 404，reload 失败 502，其余 500 */
+function systemdErrorResponse<T>(err: unknown): NextResponse<ApiResponse<T>> {
+  const code = err instanceof SystemdTimerError ? err.code : "SYSTEMD_ERROR";
+  const message = err instanceof Error ? err.message : "Unknown error";
+  const status = code === "TIMER_NOT_FOUND" ? 404 : code === "RELOAD_ERROR" ? 502 : 500;
+  return NextResponse.json({ success: false, data: null, error: { code, message } }, { status });
 }
 
 interface PlistInfo {
@@ -144,6 +177,17 @@ function isLaunchdLoaded(plistName: string): boolean {
 
 export async function GET(): Promise<NextResponse<ApiResponse<LaunchdStatusData>>> {
   try {
+    // Linux 部署：读 systemd timer
+    if (getSchedulerKind() === "systemd") {
+      const timer = getSystemdTimerStatus();
+      if (!timer) {
+        return systemdErrorResponse(
+          new SystemdTimerError("TIMER_NOT_FOUND", "No systemd timer unit found for the pipeline")
+        );
+      }
+      return NextResponse.json({ success: true, data: systemdStatusData(timer) });
+    }
+
     const plistInfo = findPlist();
     if (!plistInfo) {
       return NextResponse.json(
@@ -188,6 +232,7 @@ export async function GET(): Promise<NextResponse<ApiResponse<LaunchdStatusData>
         plistPath,
         plistName,
         schedule,
+        scheduler: "launchd",
       },
     });
   } catch (err) {
@@ -208,6 +253,36 @@ export async function POST(
 ): Promise<NextResponse<ApiResponse<LaunchdResult>>> {
   try {
     const body = (await request.json()) as LaunchdBody;
+
+    // Linux 部署：load / unload 对应 systemd timer 的启用 / 停用
+    if (getSchedulerKind() === "systemd") {
+      if (body.action !== "load" && body.action !== "unload") {
+        return NextResponse.json(
+          {
+            success: false,
+            data: null,
+            error: { code: "INVALID_ACTION", message: "Action must be 'load' or 'unload'" },
+          },
+          { status: 400 }
+        );
+      }
+      try {
+        setSystemdTimerEnabled(body.action === "load");
+      } catch (err) {
+        logger.error("systemd timer toggle failed", err instanceof Error ? err.message : String(err));
+        return systemdErrorResponse(err);
+      }
+      logger.info(`systemd timer ${body.action === "load" ? "enabled" : "disabled"}`);
+      return NextResponse.json({
+        success: true,
+        data: {
+          action: body.action,
+          success: true,
+          message: body.action === "load" ? "Timer enabled successfully" : "Timer disabled successfully",
+        },
+      });
+    }
+
     const plistInfo = findPlist();
 
     if (!plistInfo) {
@@ -302,6 +377,20 @@ export async function PUT(
       );
     }
     const preset = body.preset as LaunchdPreset;
+
+    // Linux 部署：改写 systemd timer 的触发点（备份、校验、回滚都在 applySystemdIntervals 里）
+    if (getSchedulerKind() === "systemd") {
+      try {
+        const timer = applySystemdIntervals(
+          PRESET_TO_INTERVALS[preset].map(({ Hour, Minute }) => ({ hour: Hour, minute: Minute }))
+        );
+        logger.info("systemd timer preset applied", `${timer.unitPath}: ${preset}`);
+        return NextResponse.json({ success: true, data: systemdStatusData(timer) });
+      } catch (err) {
+        logger.error("systemd timer PUT failed", err instanceof Error ? err.message : String(err));
+        return systemdErrorResponse(err);
+      }
+    }
 
     // 2. 定位 plist 文件
     const plistInfo = findPlist();
@@ -462,6 +551,7 @@ export async function PUT(
         plistPath,
         plistName,
         schedule: newSchedule,
+        scheduler: "launchd",
       },
     });
   } catch (err) {

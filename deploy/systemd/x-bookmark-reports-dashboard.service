@@ -1,0 +1,23 @@
+# x-bookmark-reports 的 Next.js Dashboard（生产模式，常驻）。
+# 本文件是模板，由 deploy/install_systemd.sh 渲染后安装。
+#
+# 默认只监听本机回环地址：Dashboard 没有登录鉴权，不要直接绑到公网网卡。
+# 需要远程访问时用内网隧道转发（例如 tailscale serve），不要开防火墙端口。
+
+[Unit]
+Description=x-bookmark-reports dashboard (Next.js)
+
+[Service]
+WorkingDirectory=@REPO_DIR@/ui
+ExecStart=@NODE_BIN@ @REPO_DIR@/ui/node_modules/.bin/next start -H @DASHBOARD_HOST@ -p @DASHBOARD_PORT@
+Environment=NODE_ENV=production
+Environment=LANG=C.UTF-8
+Environment=NO_PROXY=127.0.0.1,localhost,::1
+Environment=no_proxy=127.0.0.1,localhost,::1
+# Dashboard 会调用 python3 / bash / pgrep / systemctl / rettiwt，这些都要能在 PATH 里找到
+Environment=PATH=@NODE_DIR@:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

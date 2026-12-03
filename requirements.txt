@@ -1,4 +1,6 @@
+# 流水线的 Python 依赖。约束写法：>=当前验证过的版本,<下一个大版本
+# 新机器上：python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 python-dotenv>=1.2.0,<2.0.0
 requests>=2.31.0,<3.0.0
-streamlit>=1.56.0,<2.0.0
-openai>=1.30.0,<2.0.0
+# 成文与研究步骤用；生产环境一直跑的是 2.x，这里与之保持一致
+openai>=2.33.0,<3.0.0
