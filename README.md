@@ -374,7 +374,8 @@ macOS 上的 `launchd` 任务只有在用户登录图形界面后才运行；开
 ```bash
 # 仓库放在不含空格的目录，保持与本机相同的相对结构：
 #   <base>/sync_bookmarks.sh  <base>/.env.twitter  <base>/twitter_data/  <base>/x-bookmark-reports/
-sudo apt install -y jq git ca-certificates python3-venv        # Node.js 另行安装（建议与原机器同一大版本）
+sudo apt install -y jq git ca-certificates python3-venv build-essential   # Node.js 另行安装（建议与原机器同一大版本）
+# build-essential 是给 Dashboard 用的：better-sqlite3 当前锁定的版本在 Node 24 下没有预编译包，npm ci 时要现场编译
 
 cd <base>/x-bookmark-reports
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
