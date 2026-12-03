@@ -232,6 +232,9 @@ Step 4: .venv/bin/python3 bin/upload_to_notion.py --mode finished --live
 
 > macOS 的 LaunchAgent 只有用户登录图形界面后才运行；开了磁盘加密的机器重启后要等人输入密码，
 > 期间流水线与 Dashboard 都停摆（见 BUGS.md B-LAUNCHAGENT-NEEDS-LOGIN）。Linux 服务器用 systemd 用户级单元可避免。
+>
+> **2026-12-03 起生产运行在 Linux 服务器上（systemd）。** Mac 上的两个 launchd 任务已停止并禁用，
+> Mac 的 `output/` 等目录是切换时刻的旧副本，不要在 Mac 上运行流水线（详见 `.cursor/rules/facts.mdc` F4）。
 
 ### macOS（launchd）
 

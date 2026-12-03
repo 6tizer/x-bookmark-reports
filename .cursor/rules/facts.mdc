@@ -27,3 +27,12 @@ alwaysApply: true
 
 - `bin/upload_to_notion.py`：每篇 `sleep(3)` + 每 10 篇暂停 600s（`_BATCH_PAUSE_SECONDS`）；SKIP-DUP（查重跳过）也吃同样节奏 → 900 篇积压需 ~15h。
 - Notion 官方限速 3 req/s，此节奏远超保守，可安全调低（见 BUGS.md B-UPLOAD-PACING-AMPLIFY）。
+
+## F4. 生产已迁到 Linux 服务器，本机是待命副本（2026-12-03 对齐）
+
+- 2026-12-03 起，流水线（systemd timer，每 3 小时）和 Dashboard 运行在一台 Linux 服务器上（专用无 sudo 用户、systemd 用户级单元；主机信息与访问方式见 OpenViking `resources/fleet/` 下 2026-12-03 的记录，不要写进本仓库）。
+- 本机（Mac）的两个 launchd 任务已 `bootout` + `disable`，plist 文件保留。**本机的 `output/`、`cache/`、`twitter_data/` 是切换时刻的旧副本，不再是真相源。**
+- **禁止在本机运行** `auto_run.sh`、`sync_bookmarks.sh`、`coordinator.py --deep-batch`、`article_pipeline.py run-*`、`upload_to_notion.py --live`，也不要重新启用 launchd 任务，除非业主明确要求回滚。两台机器同时跑会各自消耗 API 额度并让状态文件分叉。
+- 只读操作（看代码、查文档、`--dry-run`）不受限制。要看真实运行状态，访问服务器上的 Dashboard 或日志，不要看本机的 `output/auto_run_state.json`。
+- `upload_to_notion.py` 两个开关都不带时按 `.env` 的 `NOTION_UPLOAD_LIVE` 决定是否真实上传（当前为 true）。**预览必须显式加 `--dry-run`**（B-UPLOAD-DRYRUN-DOC-TRAP）。
+- 回滚：停服务器的定时器 → 状态文件同步回本机并用 `bin/migration_preflight.py` 核对 → `launchctl enable` + `launchctl bootstrap` 两个任务。
