@@ -165,7 +165,7 @@ class Rewriter:
                     {"role": "user", "content": user_content},
                 ],
                 temperature=0.7,
-                # reasoning 模型（v4-flash/v4-pro）的 reasoning_content 会占用 max_tokens 配额。
+                # 思考模式（deepseek-flash 默认开启，v4-pro 同样会输出）的 reasoning_content 会占用 max_tokens 配额。
                 # 实测：v4-flash 长输入 reasoning≈6.4k tokens + 正文≈0.9k，4096/8192 都会被 reasoning
                 # 吃光导致正文 content=0（finish_reason=length）。16384 给 reasoning+正文留足空间。
                 max_tokens=16384,

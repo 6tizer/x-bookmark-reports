@@ -222,7 +222,8 @@ def get_config() -> dict[str, dict[str, str | int]]:
 # DeepSeek — article rewrite (OpenAI-compatible)
 DEEPSEEK_API_KEY = _optional_env("DEEPSEEK_API_KEY", "")
 DEEPSEEK_BASE_URL = _optional_env("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
-DEEPSEEK_MODEL = _optional_env("DEEPSEEK_MODEL", "deepseek-v4-flash")
+# deepseek-flash 跟随 DeepSeek 当前 Flash 版本；旧名 deepseek-v4-flash 已退役，官方只是暂时转发
+DEEPSEEK_MODEL = _optional_env("DEEPSEEK_MODEL", "deepseek-flash")
 
 # x.ai — research search (OpenAI Responses API + web_search / x_search)
 XAI_API_KEY = _optional_env("XAI_API_KEY", "")

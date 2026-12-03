@@ -225,7 +225,7 @@ NOTION_UPLOAD_LIVE=true
 # ==========================================
 DEEPSEEK_API_KEY=sk-xxxxxxxxxxxx
 DEEPSEEK_BASE_URL=https://api.deepseek.com
-DEEPSEEK_MODEL=deepseek-v4-flash
+DEEPSEEK_MODEL=deepseek-flash
 
 # ==========================================
 # 3. 研究搜索栈（SearXNG 主 → Firecrawl 备 → Exa 补充）

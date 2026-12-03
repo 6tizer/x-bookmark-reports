@@ -119,7 +119,7 @@ EXA_API_KEY=...
 PROXY=http://127.0.0.1:7897
 BOOKMARKS_PATH=../twitter_data/bookmarks.json
 XAI_MODEL=grok-4.3
-DEEPSEEK_MODEL=deepseek-chat
+DEEPSEEK_MODEL=deepseek-flash
 NOTION_UPLOAD_LIVE=true
 ```
 

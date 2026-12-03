@@ -172,7 +172,7 @@ Step 4: .venv/bin/python3 bin/upload_to_notion.py --mode finished --live
 
 ### 7. DeepSeek（文章成文）
 - **Endpoint**：`https://api.deepseek.com`（OpenAI 兼容）
-- **模型**：`deepseek-v4-flash`
+- **模型**：`deepseek-flash`（2026-10 起为 DeepSeek-V4.1-Flash-1017，默认开启思考模式）；可选 `deepseek-v4-pro`。旧名 `deepseek-v4-flash` 已退役，官方暂时转发到 V4.1 Flash
 
 ### 8. Cloudflare Browser Run（动态外链渲染提取 Markdown）
 - **Endpoint**：`POST https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/browser-rendering/markdown`

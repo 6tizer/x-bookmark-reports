@@ -31,12 +31,14 @@ interface ModelOptionsData {
 
 // ── 静态白名单（DeepSeek / xAI 已知模型） ──
 
+// deepseek-flash 指向 DeepSeek 当前 Flash 版本（2026-10 起为 V4.1-Flash-1017）；
+// 旧名 deepseek-v4-flash 官方仅暂时转发，.env 仍是旧名时会作为 envCustom 选项单列
 const DEEPSEEK_WHITELIST: ModelOption[] = [
-  { value: "deepseek-v4-flash", label: "DeepSeek V4 Flash", i18nKey: "deepseekFlash" },
+  { value: "deepseek-flash", label: "DeepSeek V4.1 Flash", i18nKey: "deepseekFlash" },
   { value: "deepseek-v4-pro", label: "DeepSeek V4 Pro", i18nKey: "deepseekPro" },
 ];
 
-const DEFAULT_DEEPSEEK = "deepseek-v4-flash";
+const DEFAULT_DEEPSEEK = "deepseek-flash";
 const DEFAULT_XAI = "grok-4.3";
 
 // ── .env 解析（沿用 notion-stats.ts 的引号剥离逻辑） ──

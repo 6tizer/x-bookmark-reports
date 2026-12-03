@@ -5,7 +5,7 @@ export default defineMessages({
   en: {
     "model.default": "Default (env: {model})",
     "model.envCustom": "{model} (env)",
-    "model.deepseekFlash": "DeepSeek V4 Flash (default, best value)",
+    "model.deepseekFlash": "DeepSeek V4.1 Flash (default, best value)",
     "model.deepseekPro": "DeepSeek V4 Pro (steadier for long articles)",
 
     // 管线状态显示名（键名与 ArticleStatus 一致）
@@ -79,7 +79,7 @@ export default defineMessages({
   zh: {
     "model.default": "默认（env：{model}）",
     "model.envCustom": "{model}（env）",
-    "model.deepseekFlash": "DeepSeek V4 Flash（默认，性价比）",
+    "model.deepseekFlash": "DeepSeek V4.1 Flash（默认，性价比）",
     "model.deepseekPro": "DeepSeek V4 Pro（长文更稳）",
 
     "status.draft": "草稿",

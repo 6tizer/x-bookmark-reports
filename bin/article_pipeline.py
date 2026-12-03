@@ -451,7 +451,7 @@ Examples:
   %(prog)s run-one --id 2037365525542797367
   %(prog)s run-batch --limit 5 --resume
   %(prog)s research-only --id 2037365525542797367
-  %(prog)s write-only --id 2037365525542797367 --model deepseek-chat
+  %(prog)s write-only --id 2037365525542797367 --model deepseek-v4-pro
         """,
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="Debug logging")
