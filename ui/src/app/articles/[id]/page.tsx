@@ -11,6 +11,7 @@ import dynamic from "next/dynamic";
 import remarkGfm from "remark-gfm";
 import { ClientLayout } from "@/components/layout/ClientLayout";
 import {
+  ApiError,
   getArticleByIdAPI,
   updateArticle,
   getArticleVersions,
@@ -55,6 +56,16 @@ function statusLabel(s: ArticleStatus, t: TFunction): string {
   return hasMessage(key) ? t(key as MessageKey) : s.replace(/_/g, " ");
 }
 
+function runErrorText(err: unknown, fallback: string, t: TFunction): string {
+  if (err instanceof ApiError && err.code === "PIPELINE_BUSY") {
+    return t("articles.error.busy", { holder: err.detail ?? "?" });
+  }
+  if (err instanceof ApiError && err.code === "ALREADY_UPLOADED") {
+    return t("articles.error.alreadyUploaded");
+  }
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
 export default function ArticleDetailPage() {
   const t = useT();
   const params = useParams();
@@ -73,6 +84,8 @@ export default function ArticleDetailPage() {
   const [pipelineBusy, setPipelineBusy] = useState(false);
   const [publishBusy, setPublishBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  // 重跑已成文/已上传文章前的 in-page 二次确认（与文章列表页一致）
+  const [confirmingRerun, setConfirmingRerun] = useState(false);
 
   useEffect(() => {
     try {
@@ -147,7 +160,7 @@ export default function ArticleDetailPage() {
       setToast(t("articles.detail.toast.uploadStarted"));
       await load();
     } catch (e) {
-      setToast(e instanceof Error ? e.message : t("articles.detail.toast.uploadFailed"));
+      setToast(runErrorText(e, t("articles.detail.toast.uploadFailed"), t));
     } finally {
       setPublishBusy(false);
     }
@@ -160,13 +173,23 @@ export default function ArticleDetailPage() {
       await triggerPipelineRun({
         tweetId: id,
         model: pipelineModel || undefined,
+        // 已成文/已上传的文章不带 --force 时脚本会全部跳过（B-RERUN-NO-FORCE）；入口已二次确认
+        force: article?.status === "written" || article?.status === "uploaded",
       });
       setToast(t("articles.detail.toast.pipelineStarted"));
     } catch (e) {
-      setToast(e instanceof Error ? e.message : t("articles.detail.toast.pipelineFailed"));
+      setToast(runErrorText(e, t("articles.detail.toast.pipelineFailed"), t));
     } finally {
       setPipelineBusy(false);
     }
+  };
+
+  const onRerunClick = () => {
+    if (article?.status === "written" || article?.status === "uploaded") {
+      setConfirmingRerun(true);
+      return;
+    }
+    void handleRunPipeline();
   };
 
   if (isLoading) {
@@ -196,6 +219,8 @@ export default function ArticleDetailPage() {
   const canEditFinal = article.status === "written" || article.status === "uploaded";
   const showNotion =
     article.status === "written" || article.status === "uploaded" || article.status === "failed";
+  // upload_to_notion.py 不能更新已有页面（B-ARTICLE-PUBLISH-NOOP），已上传的不允许再点
+  const isUploaded = article.status === "uploaded";
 
   return (
     <ClientLayout>
@@ -292,7 +317,7 @@ export default function ArticleDetailPage() {
             <button
               type="button"
               disabled={pipelineBusy}
-              onClick={() => void handleRunPipeline()}
+              onClick={onRerunClick}
               className="flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2 text-[11px] font-medium hover:bg-muted disabled:opacity-50"
             >
               <Play size={12} />
@@ -381,11 +406,17 @@ export default function ArticleDetailPage() {
                 <button
                   type="button"
                   onClick={() => void handleNotionUpload()}
-                  disabled={publishBusy}
-                  className="flex h-7 items-center gap-1 rounded-md bg-green-600 px-2 text-[11px] font-medium text-white hover:bg-green-700 disabled:opacity-50 transition-colors"
+                  disabled={publishBusy || isUploaded}
+                  title={isUploaded ? t("articles.error.alreadyUploaded") : undefined}
+                  className="flex h-7 items-center gap-1 rounded-md bg-green-600 px-2 text-[11px] font-medium text-white hover:bg-green-700 disabled:opacity-50 disabled:hover:bg-green-600 transition-colors"
                 >
                   <Send size={12} /> {publishBusy ? "…" : t("articles.detail.uploadNotion")}
                 </button>
+                {isUploaded && (
+                  <span className="text-[10px] text-muted-foreground max-w-[180px]">
+                    {t("articles.error.alreadyUploaded")}
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -432,6 +463,58 @@ export default function ArticleDetailPage() {
             </div>
           )}
         </div>
+
+        {confirmingRerun && (
+          <div
+            data-testid="rerun-confirm-modal"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setConfirmingRerun(false);
+            }}
+          >
+            <div className="w-full max-w-md rounded-lg border border-border bg-card p-5 shadow-xl">
+              <h2 className="text-base font-semibold text-foreground">
+                {isUploaded ? t("articles.confirm.titleUploaded") : t("articles.confirm.titleWritten")}
+              </h2>
+              <p className="mt-2 text-sm text-muted-foreground">
+                {t("articles.confirm.quotedTitle", {
+                  title: article.title.slice(0, 60) + (article.title.length > 60 ? "…" : ""),
+                })}
+              </p>
+              <p className="mt-2 text-sm text-foreground">
+                {t("articles.confirm.bodyBefore")}
+                <span className="font-medium text-red-600 dark:text-red-400">
+                  {t("articles.confirm.bodyEmphasis")}
+                </span>
+                {t("articles.confirm.bodyAfter")}
+              </p>
+              {isUploaded && (
+                <p className="mt-2 text-sm text-muted-foreground">{t("articles.confirm.notionNote")}</p>
+              )}
+              <div className="mt-5 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmingRerun(false)}
+                  className="rounded-md border border-border bg-background px-3 py-1.5 text-sm font-medium hover:bg-muted transition-colors"
+                >
+                  {t("common.action.cancel")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmingRerun(false);
+                    void handleRunPipeline();
+                  }}
+                  className="rounded-md bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-700 transition-colors"
+                >
+                  {t("articles.confirm.run")}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </ClientLayout>
   );

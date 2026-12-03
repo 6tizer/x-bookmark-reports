@@ -96,8 +96,9 @@ async function fetcher<T>(
 
   if (!res.ok) {
     const errBody = await res.json().catch(() => ({} as Record<string, unknown>));
+    // 路由统一放在 error.message；兼容少数顶层 message 的旧结构
     throw new ApiError(
-      (errBody?.message as string) || res.statusText,
+      (errBody?.error?.message as string) || (errBody?.message as string) || res.statusText,
       (errBody?.error?.code as string) || "UNKNOWN_ERROR",
       res.status,
       (errBody?.error?.detail as string) || undefined
@@ -466,8 +467,13 @@ export async function getBatchProgress(): Promise<BatchProgress> {
   return api.get<BatchProgress>("/article-pipeline/progress");
 }
 
-/** Spawn `bin/article_pipeline.py run-one` (detached). */
-export async function triggerPipelineRun(request: PipelineRunRequest): Promise<PipelineRunResult> {
+/**
+ * Spawn `bin/article_pipeline.py run-one` (detached).
+ * `force`: re-run research + rewrite even if the article is already written/uploaded.
+ */
+export async function triggerPipelineRun(
+  request: PipelineRunRequest & { force?: boolean }
+): Promise<PipelineRunResult> {
   if (USE_MOCK) {
     await mockDelay(200);
     return {
@@ -482,6 +488,7 @@ export async function triggerPipelineRun(request: PipelineRunRequest): Promise<P
     model: request.model || undefined,
     noResearch: request.noResearch,
     noWrite: request.noWrite,
+    force: request.force || undefined,
   });
 }
 

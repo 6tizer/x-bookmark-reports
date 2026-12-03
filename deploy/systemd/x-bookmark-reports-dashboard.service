@@ -18,6 +18,10 @@ Environment=no_proxy=127.0.0.1,localhost,::1
 Environment=PATH=@NODE_DIR@:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Restart=always
 RestartSec=5
+# 停止/重启 Dashboard 时只结束 next 主进程，不杀同一 cgroup 里由界面启动的流水线子进程（detached）。
+# 这些子进程持有 output/auto_run.lock，锁里记的是子进程 pid：子进程跑完退出后，
+# 锁会被 Dashboard 或 auto_run.sh 当作过期锁回收，不需要 Dashboard 活着来释放。
+KillMode=process
 
 [Install]
 WantedBy=default.target

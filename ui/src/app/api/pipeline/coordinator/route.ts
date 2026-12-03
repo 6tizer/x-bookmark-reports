@@ -1,17 +1,19 @@
 /**
  * POST /api/pipeline/coordinator
- * Sync Bookmarks: runs sync_bookmarks.sh first, then coordinator.py --deep-batch.
- * Kills any existing Python/bash pipeline processes before starting.
+ * Sync Bookmarks: runs sync_bookmarks.sh first, then coordinator.py --deep-batch,
+ * serialized inside one detached bash child.
+ * Holds output/auto_run.lock for the whole run; returns 409 PIPELINE_BUSY if another run holds it.
  */
 
 import { NextResponse } from "next/server";
-import { spawn, execSync } from "child_process";
+import { spawn, type ChildProcess } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { getRepoRoot } from "@/lib/repo-root";
-import { createLog } from "@/lib/db";
+import { getChildProcessEnv } from "@/lib/config";
 import { pipeOutputToLogger } from "@/lib/pipe-output-to-logger";
 import { updateRunState } from "@/lib/fs-data";
+import { getPipelineLockStatus, tryAcquirePipelineLock } from "@/lib/run-guard";
 import type { ApiResponse } from "@/types/api";
 
 export const dynamic = "force-dynamic";
@@ -29,36 +31,52 @@ interface CoordinatorBody {
   skipSync?: boolean;
 }
 
+// 位置参数：$1 同步脚本工作目录，$2 sync_bookmarks.sh 路径（空串表示跳过），$3 仓库根，其余为 coordinator 命令。
+// 同步失败只告警、继续跑 coordinator（与原 execSync 逻辑一致）；最后用 exec 让 coordinator 接管同一 pid，
+// 锁里记录的 pid 在两个阶段的命令行都含流水线脚本名，run-guard 与 auto_run.sh 都能识别。
+const CHAIN_SCRIPT = `
+sync_dir="$1"; sync_script="$2"; repo_dir="$3"; shift 3
+if [ -n "$sync_script" ]; then
+  echo "[INFO] Running sync_bookmarks.sh to fetch new bookmarks..."
+  if command -v timeout >/dev/null 2>&1; then
+    (cd "$sync_dir" && timeout 120 bash "$sync_script") 2>&1
+  else
+    (cd "$sync_dir" && bash "$sync_script") 2>&1
+  fi
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    echo "[INFO] sync_bookmarks.sh completed successfully"
+  else
+    echo "[WARN] sync_bookmarks.sh failed (exit=$rc). Proceeding to coordinator anyway."
+  fi
+fi
+cd "$repo_dir" || exit 1
+exec "$@"
+`;
+
 function resolvePython(repoRoot: string): string {
   const venvPy = path.join(repoRoot, ".venv", "bin", "python3");
   if (fs.existsSync(venvPy)) return venvPy;
   return "python3";
 }
 
-function killExistingPipelineProcesses(): void {
-  try {
-    const output = execSync(
-      "pgrep -f 'python.*coordinator\\.py|sync_bookmarks\\.sh'",
-      { encoding: "utf-8", timeout: 5000 }
-    ).trim();
-    if (!output) return;
-    for (const line of output.split("\n")) {
-      const pid = parseInt(line.trim(), 10);
-      if (!isNaN(pid) && pid > 0) {
-        try {
-          process.kill(pid, "SIGTERM");
-        } catch { /* already dead */ }
-      }
-    }
-  } catch {
-    // pgrep returns exit code 1 when no matches
-  }
+function pipelineBusyResponse(): NextResponse<ApiResponse<CoordinatorRunResponse>> {
+  const status = getPipelineLockStatus();
+  const holder = `${status.owner ?? "unknown"} (pid ${status.pid ?? "?"})`;
+  return NextResponse.json(
+    {
+      success: false,
+      data: null,
+      error: {
+        code: "PIPELINE_BUSY",
+        message: `Another pipeline run is in progress: ${holder}`,
+        detail: holder,
+      },
+    },
+    { status: 409 }
+  );
 }
 
-/**
- * Run sync_bookmarks.sh then coordinator.py as a chained pipeline.
- * Uses bash -c to serialize: sync_bookmarks.sh && coordinator.py
- */
 export async function POST(
   request: Request
 ): Promise<NextResponse<ApiResponse<CoordinatorRunResponse>>> {
@@ -77,8 +95,6 @@ export async function POST(
       );
     }
 
-    killExistingPipelineProcesses();
-
     const py = resolvePython(repoRoot);
     const coordinatorArgs: string[] = [script, "--deep-batch"];
     if (body.limit && body.limit > 0) {
@@ -87,51 +103,54 @@ export async function POST(
     if (body.resume === false) coordinatorArgs.push("--no-resume");
     if (body.full) coordinatorArgs.push("--full");
 
-    // Build the chained command: sync_bookmarks.sh && coordinator.py
     const parentDir = path.dirname(repoRoot);
     const syncScript = path.join(parentDir, "sync_bookmarks.sh");
     const skipSync = body.skipSync === true || !fs.existsSync(syncScript);
 
-    // Run sync_bookmarks.sh synchronously first (it's fast, ~10s)
-    if (!skipSync) {
-      try {
-        createLog("coordinator", "info", "Running sync_bookmarks.sh to fetch new bookmarks...");
-        execSync(`bash '${syncScript}'`, {
-          cwd: parentDir,
-          encoding: "utf-8",
-          timeout: 120000,
-          env: { ...process.env },
-        });
-        createLog("coordinator", "info", "sync_bookmarks.sh completed successfully");
-      } catch (syncErr) {
-        const errMsg = syncErr instanceof Error ? syncErr.message : String(syncErr);
-        createLog("coordinator", "warn", `sync_bookmarks.sh failed: ${errMsg}. Proceeding to coordinator anyway.`);
-      }
-    }
+    const lock = tryAcquirePipelineLock("dashboard:coordinator");
+    if (!lock) return pipelineBusyResponse();
 
-    // Now spawn coordinator.py as detached process
     const startedAt = new Date().toISOString();
     // Stage 4：spawn 后立即写 last_run_started，解决 B-SYNC-DEEP-TIMESTAMP-MISLEADING
     // 即使 Next.js 进程随后重启，state 文件仍保留「started 但无 finished」的中断信号
     const deepRunStatePath = path.join(repoRoot, "output", ".deep-run-state.json");
-    updateRunState(deepRunStatePath, {
-      last_run_started: startedAt,
-      last_run_status: "running",
-    });
+    const bashArgs = [
+      "-c",
+      CHAIN_SCRIPT,
+      "xbr-coordinator",
+      parentDir,
+      skipSync ? "" : syncScript,
+      repoRoot,
+      py,
+      ...coordinatorArgs,
+    ];
 
-    const child = spawn(py, coordinatorArgs, {
-      cwd: repoRoot,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env },
-    });
+    let child: ChildProcess;
+    try {
+      updateRunState(deepRunStatePath, {
+        last_run_started: startedAt,
+        last_run_status: "running",
+      });
+      child = spawn("bash", bashArgs, {
+        cwd: repoRoot,
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: getChildProcessEnv(),
+      });
+    } catch (spawnErr) {
+      lock.release();
+      throw spawnErr;
+    }
+    if (child.pid) lock.setPid(child.pid);
 
     pipeOutputToLogger(child, "coordinator");
 
     // Stage 4：监听 exit / error 事件，写 last_run_finished + last_run_status
     // 注意：detached + unref 后事件回调仍可触发（Node.js detached child 不影响事件回调）
-    // 但若 Next.js 进程在 child exit 前重启，回调丢失——可接受（state 残留 started 无 finished）
+    // 但若 Next.js 进程在 child exit 前重启，回调丢失——可接受（state 残留 started 无 finished；
+    // 锁里是子进程 pid，子进程退出后会被当作过期锁回收）
     child.on("exit", (code: number | null) => {
+      lock.release();
       const finishedAt = new Date().toISOString();
       updateRunState(deepRunStatePath, {
         last_run_finished: finishedAt,
@@ -139,6 +158,7 @@ export async function POST(
       });
     });
     child.on("error", (err: Error) => {
+      lock.release();
       const finishedAt = new Date().toISOString();
       updateRunState(deepRunStatePath, {
         last_run_finished: finishedAt,

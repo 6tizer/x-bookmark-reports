@@ -45,10 +45,14 @@ export default defineMessages({
     "confirm.titleUploaded": "This article is already uploaded to Notion",
     "confirm.titleWritten": "This article is already written",
     "confirm.quotedTitle": "“{title}”",
-    "confirm.bodyBefore": "Running the pipeline again will ",
+    "confirm.bodyBefore": "Running again re-researches and rewrites this article and will ",
     "confirm.bodyEmphasis": "overwrite",
-    "confirm.bodyAfter": " the existing results. Continue?",
+    "confirm.bodyAfter": " the local final text, including manual edits (uses research and model quota). Continue?",
+    "confirm.notionNote": "The existing Notion page will not be updated.",
     "confirm.run": "Run anyway",
+
+    "error.busy": "Another pipeline run is in progress ({holder}). Try again after it finishes.",
+    "error.alreadyUploaded": "Already uploaded. Edits are not synced to Notion automatically.",
 
     "detail.notFound": "Article not found",
     "detail.backToList": "Back to articles",
@@ -113,10 +117,14 @@ export default defineMessages({
     "confirm.titleUploaded": "该文章已上传 Notion",
     "confirm.titleWritten": "该文章已成文",
     "confirm.quotedTitle": "「{title}」",
-    "confirm.bodyBefore": "再次运行管线会",
+    "confirm.bodyBefore": "再次运行会重新调研并改写本文，",
     "confirm.bodyEmphasis": "覆盖",
-    "confirm.bodyAfter": "现有结果。确认继续吗？",
+    "confirm.bodyAfter": "本地成品稿（包括手动修改），并消耗调研与模型额度。确认继续吗？",
+    "confirm.notionNote": "Notion 上已有的页面不会随之更新。",
     "confirm.run": "确认运行",
+
+    "error.busy": "已有流水线任务在运行（{holder}），请等它结束后再试。",
+    "error.alreadyUploaded": "已上传，修改不会自动同步到 Notion。",
 
     "detail.notFound": "未找到该文章",
     "detail.backToList": "返回文章列表",

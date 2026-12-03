@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * PipelineActions — 3 trigger buttons with expandable options
+ * PipelineActions — 3 action cards; each runs via a Run button with an in-card confirm step
  */
 
 import { useState } from "react";
@@ -11,6 +11,7 @@ import {
   CloudUpload,
   ChevronDown,
   Loader2,
+  Play,
 } from "lucide-react";
 import type { PipelineOperationType } from "@/types/api";
 import { useT } from "@/lib/i18n";
@@ -55,24 +56,21 @@ function ActionCard({
 }) {
   const t = useT();
   const [expanded, setExpanded] = useState(true);
+  // 两步确认：第一次点「运行」只进入待确认状态，避免误触真实运行
+  const [confirming, setConfirming] = useState(false);
   const active = isRunning && currentType === type;
 
   return (
     <div className="rounded-lg border border-border bg-card overflow-hidden">
       <div className="flex items-center justify-between p-3">
-        <button
-          type="button"
-          onClick={onTrigger}
-          disabled={isRunning}
-          className="flex items-center gap-2 text-sm font-medium text-foreground hover:text-twitter-blue disabled:opacity-50 transition-colors"
-        >
+        <span className="flex items-center gap-2 text-sm font-medium text-foreground">
           {active ? (
             <Loader2 size={16} className="animate-spin" />
           ) : (
             icon
           )}
           {active ? `${label}...` : label}
-        </button>
+        </span>
         <button
           type="button"
           onClick={() => setExpanded(!expanded)}
@@ -87,7 +85,46 @@ function ActionCard({
           />
         </button>
       </div>
-      {expanded && <div className="border-t border-border p-3 space-y-2">{children}</div>}
+      {expanded && (
+        <div className="border-t border-border p-3 space-y-2">
+          {children}
+          {confirming ? (
+            <div className="space-y-2">
+              <p className="text-[11px] text-muted-foreground">{t("sync.actions.confirmHint")}</p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  onClick={() => {
+                    setConfirming(false);
+                    onTrigger();
+                  }}
+                  className="rounded-md bg-red-600 px-3 py-1 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50 transition-colors"
+                >
+                  {t("sync.actions.confirmRun")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirming(false)}
+                  className="rounded-md border border-border bg-background px-3 py-1 text-xs font-medium hover:bg-muted transition-colors"
+                >
+                  {t("sync.actions.cancelRun")}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={() => setConfirming(true)}
+              className="flex items-center gap-1 rounded-md border border-border bg-background px-3 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50 transition-colors"
+            >
+              <Play size={12} />
+              {t("sync.actions.run")}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -151,7 +188,7 @@ export function PipelineActions({
             onTriggerArticlePipeline({
               mode: "batch",
               limit: pipelineLimit ? Number(pipelineLimit) : undefined,
-              resume: pipelineResume || undefined,
+              resume: pipelineResume,
               model: pipelineModel || undefined,
             })
           }
@@ -168,7 +205,10 @@ export function PipelineActions({
                 className="w-20 rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
               />
             </label>
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <label
+              className="flex items-center gap-2 text-xs text-muted-foreground"
+              title={t("sync.actions.resumeTitle")}
+            >
               <input
                 type="checkbox"
                 checked={pipelineResume}

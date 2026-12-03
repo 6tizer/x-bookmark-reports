@@ -7,7 +7,7 @@
 import { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { ClientLayout } from "@/components/layout/ClientLayout";
-import { getArticles, triggerPipelineRun, triggerPipelineBatch } from "@/lib/api";
+import { ApiError, getArticles, triggerPipelineRun, triggerPipelineBatch } from "@/lib/api";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Newspaper, Clock, Search, RefreshCw, PenLine, Play, Layers } from "lucide-react";
 import type { Article, ArticleStatus, PaginatedResponse } from "@/types/api";
@@ -42,6 +42,13 @@ function modelOptionLabel(o: ModelOption, t: TFunction): string {
 function statusLabel(s: ArticleStatus, t: TFunction): string {
   const key = `articles.status.${s}`;
   return hasMessage(key) ? t(key as MessageKey) : s.replace(/_/g, " ");
+}
+
+function runErrorText(err: unknown, fallback: string, t: TFunction): string {
+  if (err instanceof ApiError && err.code === "PIPELINE_BUSY") {
+    return t("articles.error.busy", { holder: err.detail ?? "?" });
+  }
+  return err instanceof Error && err.message ? err.message : fallback;
 }
 
 export default function ArticlesPage() {
@@ -141,10 +148,12 @@ export default function ArticlesPage() {
       await triggerPipelineRun({
         tweetId: article.id,
         model: pipelineModel || undefined,
+        // 已成文/已上传的文章不带 --force 时脚本会全部跳过（B-RERUN-NO-FORCE）；弹窗已二次确认
+        force: article.status === "written" || article.status === "uploaded",
       });
       setToast(t("articles.list.toast.runStarted", { id: article.id.slice(0, 12) }));
     } catch (err) {
-      setToast(err instanceof Error ? err.message : t("articles.list.toast.runFailed"));
+      setToast(runErrorText(err, t("articles.list.toast.runFailed"), t));
     } finally {
       setRunBusyId(null);
     }
@@ -171,7 +180,7 @@ export default function ArticlesPage() {
       });
       setToast(t("articles.list.toast.batchStarted"));
     } catch (err) {
-      setToast(err instanceof Error ? err.message : t("articles.list.toast.batchFailed"));
+      setToast(runErrorText(err, t("articles.list.toast.batchFailed"), t));
     } finally {
       setBatchBusy(false);
     }
@@ -428,6 +437,9 @@ export default function ArticlesPage() {
                 </span>
                 {t("articles.confirm.bodyAfter")}
               </p>
+              {confirmingArticle.status === "uploaded" && (
+                <p className="mt-2 text-sm text-muted-foreground">{t("articles.confirm.notionNote")}</p>
+              )}
               <div className="mt-5 flex items-center justify-end gap-2">
                 <button
                   type="button"

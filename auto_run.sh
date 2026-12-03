@@ -184,14 +184,15 @@ release_lock() {
 }
 
 _lock_holder_alive() {
-    # 持有者 PID 仍在，且命令行里能看到 auto_run.sh（避免 PID 回收误判）
+    # 持有者 PID 仍在，且命令行里能看到流水线脚本（避免 PID 回收误判）。
+    # Dashboard 手动触发的任务也拿这把锁，pid 写的是 Python/bash 子进程，须与 ui/src/lib/run-guard.ts 同步
     local pid="$1"
     local cmd
     [ -n "$pid" ] || return 1
     kill -0 "$pid" 2>/dev/null || return 1
     cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
     case "$cmd" in
-        *auto_run.sh*) return 0 ;;
+        *auto_run.sh*|*coordinator.py*|*article_pipeline.py*|*upload_to_notion.py*|*sync_bookmarks.sh*) return 0 ;;
     esac
     return 1
 }
@@ -453,7 +454,8 @@ UPLOAD_OUTPUT=""
 UPLOAD_NEW=0
 UPLOAD_ERRORS=0
 UPLOAD_EXIT=0
-UPLOAD_OUTPUT="$("$VENV_PYTHON3" bin/upload_to_notion.py --mode finished --live 2>&1)" || UPLOAD_EXIT=$?
+# 不带 --live / --dry-run：由 .env 的 NOTION_UPLOAD_LIVE 决定是否真实上传（与设置页开关一致）
+UPLOAD_OUTPUT="$("$VENV_PYTHON3" bin/upload_to_notion.py --mode finished 2>&1)" || UPLOAD_EXIT=$?
 
 # 打印 upload 输出到主日志
 echo "$UPLOAD_OUTPUT" >> "$LOG_FILE"

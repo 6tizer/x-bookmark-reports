@@ -17,6 +17,15 @@ export default defineMessages({
     "actions.modelDefault": "default",
     "actions.tweetIds": "Tweet IDs (comma-separated)",
     "actions.tweetIdsPlaceholder": "e.g. 123,456,789",
+    "actions.resumeTitle":
+      "Checked: skip written, failed and skipped articles. Unchecked: failed and skipped articles are researched and rewritten again (written ones are still skipped)",
+    "actions.run": "Run",
+    "actions.confirmRun": "Confirm run",
+    "actions.cancelRun": "Cancel",
+    "actions.confirmHint": "Starts a real run that uses API quota. Click Confirm run to proceed.",
+    "error.busy": "Another pipeline run is in progress ({holder}). Try again after it finishes.",
+    "error.triggerFailed": "Failed to start “{action}”: {message}",
+    "error.dismiss": "Dismiss",
 
     "overview.title": "Pipeline Status",
     "node.twitterSync": "Twitter Sync",
@@ -71,6 +80,15 @@ export default defineMessages({
     "actions.modelDefault": "默认",
     "actions.tweetIds": "推文 ID（逗号分隔）",
     "actions.tweetIdsPlaceholder": "例如 123,456,789",
+    "actions.resumeTitle":
+      "勾选：跳过已成文、失败和已跳过的文章；取消勾选：失败和已跳过的文章会重新调研和改写（已成文的仍跳过）",
+    "actions.run": "运行",
+    "actions.confirmRun": "确认运行",
+    "actions.cancelRun": "取消",
+    "actions.confirmHint": "将真实运行并消耗 API 额度，点「确认运行」继续。",
+    "error.busy": "已有流水线任务在运行（{holder}），请等它结束后再试。",
+    "error.triggerFailed": "启动「{action}」失败：{message}",
+    "error.dismiss": "关闭",
 
     "overview.title": "流水线状态",
     "node.twitterSync": "Twitter 同步",

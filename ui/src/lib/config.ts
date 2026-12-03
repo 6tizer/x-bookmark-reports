@@ -167,14 +167,33 @@ function writeEnvFile(updates: Partial<RawEnvConfig>): void {
     updatedLines.push(formatEnvLine(key, val));
   }
 
+  // .env 含全部密钥：临时文件沿用原文件权限（不存在时 0600），chmod 一次以免被 umask 改写
+  let mode = 0o600;
+  try {
+    mode = fs.statSync(ENV_PATH).mode & 0o777;
+  } catch {
+    /* .env 不存在 */
+  }
   const tmpPath = `${ENV_PATH}.tmp.${process.pid}`;
-  fs.writeFileSync(tmpPath, updatedLines.join("\n") + "\n", "utf-8");
+  fs.writeFileSync(tmpPath, updatedLines.join("\n") + "\n", { encoding: "utf-8", mode });
+  fs.chmodSync(tmpPath, mode);
   fs.renameSync(tmpPath, ENV_PATH);
 }
 
+/**
+ * 读取 .env 当前内容。不写入 process.env：Dashboard 是常驻进程，
+ * 灌进去的值不会随设置页修改而更新（B-UI-ENV-STALE-IN-PROCESS）。
+ */
 export function loadEnv(): RawEnvConfig {
-  dotenv.config({ path: ENV_PATH });
   return readEnvFile();
+}
+
+/**
+ * 启动流水线子进程用的环境：以 .env 最新值覆盖进程环境。
+ * Python 侧 load_dotenv 不覆盖已有变量，所以这里必须把新值直接放进子进程环境。
+ */
+export function getChildProcessEnv(): NodeJS.ProcessEnv {
+  return { ...process.env, ...(readEnvFile() as Record<string, string>) };
 }
 
 export function getEnvValue(key: keyof RawEnvConfig): string | undefined {

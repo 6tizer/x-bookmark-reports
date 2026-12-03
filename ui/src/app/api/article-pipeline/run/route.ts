@@ -1,15 +1,18 @@
 /**
  * POST /api/article-pipeline/run
  * Spawns bin/article_pipeline.py and pipes stdout/stderr to UI Logger.
+ * Holds output/auto_run.lock for the whole run; returns 409 PIPELINE_BUSY if another run holds it.
  */
 
 import { NextResponse } from "next/server";
-import { spawn, execSync } from "child_process";
+import { spawn, type ChildProcess } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { getRepoRoot } from "@/lib/repo-root";
+import { getChildProcessEnv } from "@/lib/config";
 import { pipeOutputToLogger } from "@/lib/pipe-output-to-logger";
 import { updateRunState } from "@/lib/fs-data";
+import { getPipelineLockStatus, tryAcquirePipelineLock } from "@/lib/run-guard";
 import type { ApiResponse } from "@/types/api";
 
 export interface PipelineRunResponse {
@@ -35,25 +38,21 @@ function resolvePython(repoRoot: string): string {
   return "python3";
 }
 
-function killExistingPythonProcesses(): void {
-  try {
-    const output = execSync("pgrep -f 'python.*article_pipeline\\.py'", {
-      encoding: "utf-8",
-      timeout: 5000,
-    }).trim();
-    if (!output) return;
-    for (const line of output.split("\n")) {
-      const pid = parseInt(line.trim(), 10);
-      if (!isNaN(pid) && pid > 0) {
-        try {
-          process.kill(pid, "SIGTERM");
-          // eslint-disable-next-line no-empty
-        } catch { /* already dead */ }
-      }
-    }
-  } catch {
-    // pgrep returns exit code 1 when no matches — that's fine
-  }
+function pipelineBusyResponse(): NextResponse<ApiResponse<PipelineRunResponse>> {
+  const status = getPipelineLockStatus();
+  const holder = `${status.owner ?? "unknown"} (pid ${status.pid ?? "?"})`;
+  return NextResponse.json(
+    {
+      success: false,
+      data: null,
+      error: {
+        code: "PIPELINE_BUSY",
+        message: `Another pipeline run is in progress: ${holder}`,
+        detail: holder,
+      },
+    },
+    { status: 409 }
+  );
 }
 
 export async function POST(
@@ -74,9 +73,6 @@ export async function POST(
       );
     }
 
-    // Kill any existing Python pipeline processes before starting new one
-    killExistingPythonProcesses();
-
     const py = resolvePython(repoRoot);
     const args: string[] = [script];
 
@@ -87,8 +83,8 @@ export async function POST(
       if (body.limit && body.limit > 0) {
         args.push("--limit", String(body.limit));
       }
-      // Default to resume=true — only skip if explicitly set to false
-      if (body.resume !== false) args.push("--resume");
+      // 未传时保持默认续跑；显式 false 才传 --no-resume（重跑已完成的文章）
+      args.push(body.resume === false ? "--no-resume" : "--resume");
       if (body.force) args.push("--force");
       if (body.model) args.push("--model", body.model);
     } else {
@@ -109,25 +105,36 @@ export async function POST(
       if (body.noWrite) args.push("--no-write");
     }
 
+    const lock = tryAcquirePipelineLock(`dashboard:article_pipeline:${mode}`);
+    if (!lock) return pipelineBusyResponse();
+
     const startedAt = new Date().toISOString();
     // Stage 4：spawn 后立即写 last_run_started
     const articlePipelineStatePath = path.join(repoRoot, "output", ".article-pipeline-state.json");
-    updateRunState(articlePipelineStatePath, {
-      last_run_started: startedAt,
-      last_run_status: "running",
-    });
 
-    const child = spawn(py, args, {
-      cwd: repoRoot,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env },
-    });
+    let child: ChildProcess;
+    try {
+      updateRunState(articlePipelineStatePath, {
+        last_run_started: startedAt,
+        last_run_status: "running",
+      });
+      child = spawn(py, args, {
+        cwd: repoRoot,
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: getChildProcessEnv(),
+      });
+    } catch (spawnErr) {
+      lock.release();
+      throw spawnErr;
+    }
+    if (child.pid) lock.setPid(child.pid);
 
     pipeOutputToLogger(child, "article_pipeline");
 
     // Stage 4：监听 exit / error 事件，写 last_run_finished + last_run_status
     child.on("exit", (code: number | null) => {
+      lock.release();
       const finishedAt = new Date().toISOString();
       updateRunState(articlePipelineStatePath, {
         last_run_finished: finishedAt,
@@ -135,6 +142,7 @@ export async function POST(
       });
     });
     child.on("error", (err: Error) => {
+      lock.release();
       const finishedAt = new Date().toISOString();
       updateRunState(articlePipelineStatePath, {
         last_run_finished: finishedAt,
