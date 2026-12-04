@@ -143,6 +143,7 @@ Step 4: .venv/bin/python3 bin/upload_to_notion.py --mode finished --live
 - **Endpoint**：`GET https://api.twitterapi.io/twitter/article?tweet_id={article_id}`
 - **认证**：`x-api-key: {TWITTER_API_IO_KEY}`
 - **费用**：100 credits/article ≈ $0.001/article
+- **参数是推文 ID**：`/i/article/<id>` 里的长文 ID 查不到。书签自身是长文时用书签 ID；书签引用的推文是长文时用被引用推文的 ID，正文写入深度报告「引用推文」一节下的「引用推文长文」（`quoted_article`，不占用 `article`，主推文正文保留）
 
 ### 2. FxTwitter（普通引用推文，免费）
 - **Endpoint**：`GET https://api.fxtwitter.com/status/{tweet_id}`（无需认证）

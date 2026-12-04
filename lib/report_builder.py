@@ -1283,6 +1283,19 @@ class SingleBookmarkReport:
             ])
             for line in _linkify_tco(q.get("fullText") or "").split("\n"):
                 parts.append(f"> {line}")
+            # 被引用的推文是 X 长文时，它的推文正文只有一个短链接，长文正文接在这里
+            quoted_article = self._p.get("quoted_article")
+            if isinstance(quoted_article, dict) and quoted_article.get("content_text"):
+                parts.extend(["", "### 引用推文长文", ""])
+                quoted_article_url = quoted_article.get("url") or ""
+                if quoted_article_url:
+                    parts.append(f"> 文章地址: {quoted_article_url}")
+                    parts.append("")
+                quoted_article_title = quoted_article.get("title") or ""
+                if quoted_article_title:
+                    parts.append(f"**{quoted_article_title}**")
+                    parts.append("")
+                parts.append(quoted_article["content_text"])
             parts.extend([
                 "",
                 "### 引用推文媒体",

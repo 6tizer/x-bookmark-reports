@@ -696,6 +696,96 @@ class BookmarkCoordinator:
 
         result["quality_checks"] = qc
 
+    def _fetch_quoted_article(
+        self,
+        bookmark: dict,
+        urls: list[tuple[str, str]],
+        result: dict,
+    ) -> None:
+        """取回被引用推文所带的 X 长文，写入 result["quoted_article"]。
+
+        长文接口按推文 ID 查询，而长文挂在被引用的推文上：先用被引用推文的 ID，
+        查不到再用链接里的长文 ID 兜底。不写 result["article"]——那个字段表示
+        「书签本身是长文」，报告会用它替换主推文正文，书签主人自己写的话就丢了。
+
+        Args:
+            bookmark: 原始书签。
+            urls: process_bookmark 里解包、过滤后的 (url, source) 列表。
+            result: 正在组装的处理结果，成功时写入 quoted_article。
+        """
+        quoted = bookmark.get("quoted")
+        if not isinstance(quoted, dict):
+            return
+
+        # 只认来源是被引用推文的长文链接；一条书签只取一篇
+        url = next(
+            (u for u, source in urls if source == "quoted" and classify_url(u) == "article"),
+            None,
+        )
+        if not url:
+            return
+
+        bookmark_id = bookmark.get("id", "unknown")
+        quoted_id = str(quoted.get("id") or "")
+
+        # 主推文正文直接链到这条被引用推文时，主循环已把它的长文当作正文取回，不再重复取
+        if (
+            result.get("article")
+            and quoted_id
+            and extract_tweet_id(result.get("url") or "") == quoted_id
+        ):
+            return
+
+        # 候选 ID 按命中可能性排序并去重
+        candidates: list[str] = []
+        for candidate in (quoted_id, extract_article_id(url) or ""):
+            if candidate and candidate not in candidates:
+                candidates.append(candidate)
+
+        last_error: Optional[Exception] = None
+        for candidate in candidates:
+            try:
+                article = self.article_client.get(
+                    candidate, skip_cache=self.skip_cache
+                )
+            except ArticleNotFound as e:
+                # 这个 ID 查不到，换下一个候选
+                last_error = e
+                logger.info(
+                    f"Quoted article not found for {candidate} (bookmark {bookmark_id})"
+                )
+                continue
+            except Exception as e:
+                # 接口报错或超时：不再换 ID 重试，直接记为失败
+                last_error = e
+                break
+            article_dict = article.to_dict()
+            main_article = result.get("article") or {}
+            if main_article and main_article.get("id") == article_dict.get("id"):
+                # 与主推文位置上的长文是同一篇，报告里不重复放
+                return
+            result["quoted_article"] = article_dict
+            self._stats["articles"] += 1
+            logger.info(
+                f"Fetched quoted article {candidate} (bookmark {bookmark_id})"
+            )
+            return
+
+        # 全部候选都没取到：记错误，报告照常生成（只是没有长文正文）
+        message = str(last_error) if last_error else f"Article not found: {url}"
+        self._stats["errors"] += 1
+        # 主循环里已有的错误信息优先保留
+        result["error"] = result.get("error") or message
+        self._errors.append({
+            "bookmark_id": bookmark_id,
+            "type": "quoted_article",
+            "url": url,
+            "error": message,
+        })
+        logger.error(
+            f"Failed to fetch quoted article for bookmark {bookmark_id}: {message}"
+        )
+
     def process_bookmark(self, bookmark: dict) -> dict:
         """
         Process a single bookmark and fetch enrichment data.
@@ -717,6 +807,8 @@ class BookmarkCoordinator:
             "url": "",
             "urls": [],
             "article": None,
+            # 被引用推文所带的 X 长文（书签本身不是长文时使用，见 _fetch_quoted_article）
+            "quoted_article": None,
             "quoted_tweet": None,
             "readme_content": None,
             "external_content": None,
@@ -748,6 +840,10 @@ class BookmarkCoordinator:
             url_type = classify_url(url)
 
             if url_type == "article":
+                if source == "quoted":
+                    # 长文链接来自被引用的推文：循环结束后由 _fetch_quoted_article 单独取回，
+                    # 不改变书签自身的类型和主推文正文
+                    continue
                 article_id = extract_article_id(url)
                 if not article_id:
                     article_id = bookmark.get("id")
@@ -903,6 +999,10 @@ class BookmarkCoordinator:
                         "error": str(e),
                     })
                     logger.error(f"Failed to fetch external content: {e}")
+
+        # 被引用推文所带的 X 长文：上面的循环遇到第一个成功的链接就结束，
+        # 可能轮不到被引用推文的链接，所以放在循环外单独取一次
+        self._fetch_quoted_article(bookmark, urls, result)
 
         # Pure text tweet without any URLs - classify as quoted type
         if result["type"] == "unknown" and not urls:
