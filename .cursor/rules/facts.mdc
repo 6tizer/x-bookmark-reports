@@ -36,3 +36,12 @@ alwaysApply: true
 - 只读操作（看代码、查文档、`--dry-run`）不受限制。要看真实运行状态，访问服务器上的 Dashboard 或日志，不要看本机的 `output/auto_run_state.json`。
 - `upload_to_notion.py` 两个开关都不带时按 `.env` 的 `NOTION_UPLOAD_LIVE` 决定是否真实上传（当前为 true）。**预览必须显式加 `--dry-run`**（B-UPLOAD-DRYRUN-DOC-TRAP）。
 - 回滚：停服务器的定时器 → 状态文件同步回本机并用 `bin/migration_preflight.py` 核对 → `launchctl enable` + `launchctl bootstrap` 两个任务。
+
+## F5. 服务器每日备份（2026-12-04 对齐）
+
+- 服务器上 `x-bookmark-reports-backup.timer` 每天 01:30（Asia/Singapore）运行 `deploy/backup.sh`，备份到舰队现有的 restic 仓库（只能追加、仅内网可达）。仓库地址在服务器的 `~/.config/xbr-backup/env`；主机信息见 OpenViking `resources/fleet/` 下 2026-12-04 的记录，不要写进本仓库。
+- **备份包含密钥文件**（`.env`、上层目录的 `.env.twitter`、`cache/` 下的令牌），这是业主的决定；上传前已在服务器本机加密。
+- 仓库密码有两份：服务器 `~/.config/xbr-backup/restic-password`，以及本机运维包的 `secrets/` 目录（文件名见 OpenViking 记录）。**不要把密码写进本仓库、文档或对话。**
+- 结果在服务器的 `output/backup_state.json`；启用了备份定时器的机器上，超过 48 小时没有成功备份，Dashboard 顶部告警（本机没有启用备份，不告警）。
+- 仓库只能追加：客户端删不了旧快照，清理并入舰队的季度维护。
+- 2026-12-04 做过一次恢复演练（恢复到服务器临时目录，状态文件与线上逐字节一致）；跨机器恢复没有演练过。恢复步骤见 README「备份与恢复」。
