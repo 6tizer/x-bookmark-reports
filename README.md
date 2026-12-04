@@ -170,7 +170,8 @@ x-bookmark-reports/
 │   └── migration_preflight.py         # 换机器前后的状态核对（快照 / 对照，防止状态丢失触发大规模重跑）
 ├── deploy/
 │   ├── install_systemd.sh             # 渲染并安装 systemd 用户级单元（Linux 服务器部署）
-│   └── systemd/                       # 流水线 service / timer 与 Dashboard service 模板
+│   ├── backup.sh                      # 每日备份到 restic 仓库（由备份定时器触发）
+│   └── systemd/                       # 流水线 service / timer、Dashboard service、备份 service / timer 模板
 ├── lib/
 │   ├── config.py                      # 环境变量与全局配置中心
 │   ├── tz.py                          # 产品统一时区工具（默认 Asia/Singapore）
@@ -423,6 +424,43 @@ Dashboard 没有登录鉴权，默认只监听回环地址。需要远程访问�
 | 暂停 / 恢复定时运行 | `systemctl --user disable --now x-bookmark-reports.timer` / `enable --now` |
 
 定时器每个触发点一行 `OnCalendar=*-*-* HH:MM:00 <时区>`，时区后缀取 `APP_TIMEZONE`，触发时刻不受服务器本机时区影响。可用环境变量调整 Dashboard 的行为：`XBR_SYSTEMD_TIMER`（单元名，默认 `x-bookmark-reports.timer`）、`XBR_SYSTEMD_SCOPE=system`（改用系统级单元，此时 Dashboard 只能读状态）、`XBR_SCHEDULER=launchd|systemd`（强制指定定时器类型）。
+
+### 5. 备份与恢复
+
+`deploy/backup.sh` 每天把运行数据备份到一个 [restic](https://restic.net) 仓库（加密、去重、保留历史版本），由 `x-bookmark-reports-backup.timer` 在 01:30（`APP_TIMEZONE`）触发，与整点触发的流水线错开；流水线正在跑时会等它结束。
+
+备份范围：上层目录的 `twitter_data/`、`.env.twitter`、`sync_bookmarks.sh`，以及 `output/`、`logs/`、`.env`、`cache/` 下的令牌文件和 systemd 单元文件。另外还有一份暂存内容：校验过的状态文件副本、Dashboard 数据库的一致性副本、清单 `MANIFEST.json`（条数与校验和）。`cache/` 的其余内容、`.venv`、`node_modules`、`.next` 不备份。
+
+```bash
+sudo apt install -y restic
+mkdir -p ~/.config/xbr-backup && chmod 700 ~/.config/xbr-backup
+openssl rand -base64 32 > ~/.config/xbr-backup/restic-password && chmod 600 ~/.config/xbr-backup/restic-password
+cat > ~/.config/xbr-backup/env <<EOF
+RESTIC_REPOSITORY=<仓库地址>
+RESTIC_PASSWORD_FILE=$HOME/.config/xbr-backup/restic-password
+EOF
+chmod 600 ~/.config/xbr-backup/env
+
+set -a; . ~/.config/xbr-backup/env; set +a
+restic init                                                  # 只需一次
+bash deploy/backup.sh --dry-run                              # 演练，不上传
+bash deploy/install_systemd.sh --enable-backup               # 安装并启用每日备份定时器
+systemctl --user start x-bookmark-reports-backup.service     # 立即备份一次
+```
+
+> ⚠️ **仓库密码必须在这台机器之外另存一份。** 密钥文件（`.env` 等）也在备份里，上传前已在本机加密；没有密码，备份解不开。
+
+结果写在 `output/backup_state.json`，日志在 `logs/backup.log`。启用了备份定时器的机器上，超过 48 小时没有成功备份，Dashboard 顶部会出现告警。仓库如果是只能追加的模式，旧快照的清理（`forget` / `prune`）要在仓库所在的机器上做。
+
+恢复时，先在新机器上按第 1 步准备环境、装好 restic，并配置同一个仓库地址与密码：
+
+```bash
+set -a; . ~/.config/xbr-backup/env; set +a
+restic snapshots --tag x-bookmark-reports                    # 找到要恢复的快照
+restic restore latest --tag x-bookmark-reports --target /tmp/xbr-restore
+```
+
+恢复出来的目录保持原机器的绝对路径结构。把 `twitter_data/`、`.env.twitter`、`output/`、`logs/`、`.env`、`cache/` 下的令牌文件放回对应位置。状态文件以暂存目录 `.cache/xbr-backup/staging/state/` 里的副本为准（备份时校验过），数据库用 `staging/db/x_bookmarks.db` 放回 `ui/data/`。对照 `staging/MANIFEST.json` 里的条数核对一遍，再按第 3 步安装服务。**核对通过前不要启用流水线定时器**，原因同第 2 步。
 
 ---
 

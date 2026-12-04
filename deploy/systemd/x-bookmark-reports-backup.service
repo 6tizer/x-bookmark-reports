@@ -1,0 +1,21 @@
+# x-bookmark-reports 每日备份：把书签数据、output/、日志、数据库和密钥文件备份到 restic 仓库。
+# 由 x-bookmark-reports-backup.timer 定时触发，也可以手动跑一次：
+#   systemctl --user start x-bookmark-reports-backup.service
+#
+# 本文件是模板：仓库路径等占位符由 deploy/install_systemd.sh 换成本机实际值后再安装，
+# 不要直接复制到 systemd 目录。仓库地址与密码不写在这里，见 deploy/backup.sh 文件头。
+
+[Unit]
+Description=x-bookmark-reports backup (restic)
+
+[Service]
+Type=oneshot
+WorkingDirectory=@REPO_DIR@
+ExecStart=/bin/bash @REPO_DIR@/deploy/backup.sh
+StandardOutput=append:@REPO_DIR@/logs/backup.log
+StandardError=append:@REPO_DIR@/logs/backup.log
+# 最小化系统不一定有 en_US.UTF-8，C.UTF-8 一定有；脚本里的中文日志需要 UTF-8 环境
+Environment=LANG=C.UTF-8
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# 流水线正在跑时脚本会等它结束（默认最多 30 分钟），再留出上传时间
+TimeoutStartSec=7200

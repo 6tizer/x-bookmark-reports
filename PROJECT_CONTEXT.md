@@ -131,6 +131,7 @@ Step 4: .venv/bin/python3 bin/upload_to_notion.py --mode finished --live
 | `output/.article-pipeline-state.json` | 记录每篇文章在成品管线中的状态（pending/research/written） | 清空后管线从头处理所有草稿 |
 | `output/.notion-finished-state.json` | 记录已上传成品文章的 tweet_id | 即使清空，upload 也会通过 Notion DB 去重 |
 | `output/auto_run_state.json` | `auto_run.sh` 最近一次执行的状态（status/step/计数/错误） | 清空后下次 launchd 触发会重新写入 |
+| `output/backup_state.json` | `deploy/backup.sh` 最近一次备份的结果（status/last_success/快照号/错误），健康检查据此判断备份是否过期 | 清空后健康检查提示「还没有成功备份过」，下次备份成功后恢复 |
 
 **注意**：多个进程同时写同一状态文件会导致内容损坏。API routes 在启动新进程前会 kill 同类型的旧进程。
 
@@ -262,6 +263,7 @@ cat output/auto_run_state.json     # 查看最近一次状态
 - **解释器**：`auto_run.sh` 的 `PYTHON3` 可用 `AUTO_RUN_PYTHON3` 指定；系统 python 缺 requests / dotenv 时自动改用 `.venv`
 - **Dashboard**：`ui/src/lib/systemd-timer.ts` 提供 systemd 后端；`/api/health`、`/api/schedule/launchd`、`/api/schedule/status` 在 Linux 上读写 timer，路由与响应结构不变（多一个 `scheduler` 字段）
 - **换机器**：先 `bin/migration_preflight.py --snapshot`（旧机器），数据拷完后 `--verify`（新机器）通过才能启用定时器；两台机器不能同时跑
+- **备份**：`deploy/backup.sh` 每天 01:30（`APP_TIMEZONE`）由 `x-bookmark-reports-backup.timer` 触发，备份到 restic 仓库（地址与密码在 `~/.config/xbr-backup/`，不入仓库）；流水线在跑时等它结束。结果写 `output/backup_state.json`，超过 48 小时没有成功备份时 `/api/health` 给出 `backupStale` / `backupNever` 告警。配置与恢复步骤见 README「备份与恢复」
 
 管理命令：
 ```bash

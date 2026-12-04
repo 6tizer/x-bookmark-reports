@@ -1,0 +1,15 @@
+# x-bookmark-reports 每日备份的定时器。
+# 本文件是模板，由 deploy/install_systemd.sh 渲染后安装。
+
+[Unit]
+Description=Run the x-bookmark-reports backup once a day
+
+[Timer]
+# 流水线在整点触发，备份放在半点，两者错开。时区后缀与产品时区（APP_TIMEZONE）一致。
+OnCalendar=*-*-* 01:30:00 @APP_TIMEZONE@
+# 关机或停机期间错过的触发，开机后补跑一次
+Persistent=true
+Unit=x-bookmark-reports-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -20,7 +20,7 @@ import type { ApiResponse, LogComponent } from "@/types/api";
 import { formatDateTime, localHourMinute } from "@/lib/format-date";
 import healthMessages from "@/lib/i18n/messages/health";
 // Linux 服务器上定时器是 systemd timer，macOS 上是 launchd
-import { getSchedulerKind, getSystemdTimerStatus } from "@/lib/systemd-timer";
+import { getSchedulerKind, getSystemdTimerStatus, isBackupTimerEnabled } from "@/lib/systemd-timer";
 
 export const dynamic = "force-dynamic";
 
@@ -51,6 +51,13 @@ interface HealthData {
   };
   /** cache/network_profile.json 摘要；null = 从未检测 */
   network: { mode: string; proxy: string | null; checkedAt: string | null } | null;
+  /** 每日备份摘要（output/backup_state.json）；null = 这台机器没有启用备份定时器 */
+  backup: {
+    lastRun: string | null;
+    lastStatus: string | null;
+    lastSuccess: string | null;
+    snapshotId: string | null;
+  } | null;
   /** 网络不可用或流水线停摆时为 true，HealthBanner 据此给出「一键修复网络」入口 */
   suggestNetworkFix: boolean;
   /** 结构化告警，前端按 health 词典 issue.<code> 渲染为当前语言 */
@@ -66,6 +73,9 @@ interface HealthIssue {
 
 // 超过这个时长没有成功运行就告警（每 3h 一次，容忍错过 1 次）
 const STALL_HOURS = 7;
+
+// 超过这个时长没有成功备份就告警（每天一次，容忍错过 1 次）
+const BACKUP_STALE_HOURS = 48;
 
 interface PlistCalendarInterval {
   Hour?: number;
@@ -300,6 +310,29 @@ function readNetworkSummary(): HealthData["network"] {
   }
 }
 
+/**
+ * 每日备份的最近结果，由 deploy/backup.sh 写入 output/backup_state.json。
+ * 只有启用了备份定时器的机器才检查；没启用（如 Mac 待命副本）返回 null，不产生告警。
+ */
+function readBackupSummary(): HealthData["backup"] {
+  try {
+    if (getSchedulerKind() !== "systemd" || !isBackupTimerEnabled()) return null;
+    const empty = { lastRun: null, lastStatus: null, lastSuccess: null, snapshotId: null };
+    const p = path.join(getRepoRoot(), "output", "backup_state.json");
+    if (!fs.existsSync(p)) return empty;
+    const d = JSON.parse(fs.readFileSync(p, "utf-8")) as Record<string, unknown>;
+    return {
+      lastRun: typeof d.last_run === "string" ? d.last_run : null,
+      lastStatus: typeof d.status === "string" ? d.status : null,
+      lastSuccess: typeof d.last_success === "string" ? d.last_success : null,
+      snapshotId: typeof d.snapshot_id === "string" ? d.snapshot_id : null,
+    };
+  } catch {
+    // 状态文件读不了时按「没有成功记录」处理，由告警提示去看日志
+    return { lastRun: null, lastStatus: null, lastSuccess: null, snapshotId: null };
+  }
+}
+
 function countPendingUploads(): number {
   try {
     const articles = readPipelineArticles();
@@ -480,6 +513,18 @@ function buildIssues(
   if (!data.launchd.loaded) {
     issues.push({ code: "launchdNotLoaded", params: {} });
   }
+  if (data.backup) {
+    // 备份定时器已启用：从没成功过，或距上次成功超过阈值，都要提示
+    const lastSuccessMs = data.backup.lastSuccess ? new Date(data.backup.lastSuccess).getTime() : NaN;
+    if (Number.isNaN(lastSuccessMs)) {
+      issues.push({ code: "backupNever", params: {} });
+    } else {
+      const hours = (Date.now() - lastSuccessMs) / 3600_000;
+      if (hours > BACKUP_STALE_HOURS) {
+        issues.push({ code: "backupStale", params: { hours: Math.floor(hours) } });
+      }
+    }
+  }
 
   return issues;
 }
@@ -507,6 +552,7 @@ export async function GET(): Promise<NextResponse<ApiResponse<HealthData>>> {
   const cfBrowser = checkCfBrowserStatus();
 
   const network = readNetworkSummary();
+  const backup = readBackupSummary();
   const signals: RunSignals = {
     interrupted: detectInterruptedRun(),
     hoursSinceSuccess: hoursSinceLastSuccess(lines),
@@ -520,6 +566,7 @@ export async function GET(): Promise<NextResponse<ApiResponse<HealthData>>> {
     pendingArticles,
     apiStatus: { xai, searxng, firecrawl, exa, cfBrowser },
     network,
+    backup,
   };
 
   const issues = buildIssues(partial, signals);

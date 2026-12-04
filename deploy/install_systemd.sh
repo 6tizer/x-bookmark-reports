@@ -6,6 +6,7 @@
 #   bash deploy/install_systemd.sh                      # 只安装单元文件，不启用任何服务
 #   bash deploy/install_systemd.sh --enable-dashboard   # 安装，并启用 + 启动 Dashboard
 #   bash deploy/install_systemd.sh --enable-timer       # 安装，并启用流水线定时器
+#   bash deploy/install_systemd.sh --enable-backup      # 安装，并启用每日备份定时器（先按 deploy/backup.sh 文件头配好仓库）
 #   bash deploy/install_systemd.sh --force              # 覆盖已安装的单元文件（会先备份）
 #   bash deploy/install_systemd.sh --out-dir DIR        # 只把渲染结果写到 DIR，不碰 systemd（预览 / 测试用）
 #
@@ -26,10 +27,17 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 TEMPLATE_DIR="$SCRIPT_DIR/systemd"
-UNITS=(x-bookmark-reports.service x-bookmark-reports.timer x-bookmark-reports-dashboard.service)
+UNITS=(
+    x-bookmark-reports.service
+    x-bookmark-reports.timer
+    x-bookmark-reports-dashboard.service
+    x-bookmark-reports-backup.service
+    x-bookmark-reports-backup.timer
+)
 
 ENABLE_DASHBOARD=false
 ENABLE_TIMER=false
+ENABLE_BACKUP=false
 FORCE=false
 OUT_DIR=""
 
@@ -37,6 +45,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --enable-dashboard) ENABLE_DASHBOARD=true ;;
         --enable-timer) ENABLE_TIMER=true ;;
+        --enable-backup) ENABLE_BACKUP=true ;;
         --force) FORCE=true ;;
         --out-dir)
             shift
@@ -177,9 +186,22 @@ if [ "$ENABLE_TIMER" = true ]; then
     systemctl --user enable --now x-bookmark-reports.timer
     echo "流水线定时器已启用。下一次触发时间:"
     systemctl --user list-timers x-bookmark-reports.timer --no-pager || true
+elif systemctl --user is-enabled --quiet x-bookmark-reports.timer 2>/dev/null; then
+    # 已经在运行的机器上重跑本脚本（比如只为了装新单元）时，不再提示「尚未启用」
+    echo "流水线定时器保持启用状态，未改动。"
 else
     echo ""
     echo "流水线定时器尚未启用。确认旧机器上的定时任务已停、状态核对通过后，再执行:"
     echo "  python3 bin/migration_preflight.py --verify output/.migration-snapshot.json"
     echo "  bash deploy/install_systemd.sh --enable-timer"
+fi
+
+if [ "$ENABLE_BACKUP" = true ]; then
+    # 没配好仓库就启用，定时器每天都会失败；先把前置条件查清楚
+    BACKUP_CONFIG="${XBR_BACKUP_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/xbr-backup/env}"
+    command -v restic >/dev/null 2>&1 || { echo "错误: 找不到 restic，请先安装（sudo apt install restic）"; exit 1; }
+    [ -f "$BACKUP_CONFIG" ] || { echo "错误: 找不到备份配置 ${BACKUP_CONFIG}（格式见 deploy/backup.sh 文件头）"; exit 1; }
+    systemctl --user enable --now x-bookmark-reports-backup.timer
+    echo "备份定时器已启用。下一次触发时间:"
+    systemctl --user list-timers x-bookmark-reports-backup.timer --no-pager || true
 fi

@@ -119,6 +119,22 @@ export function isTimerActive(): boolean {
   }
 }
 
+// 每日备份的定时器（模板见 deploy/systemd/，脚本见 deploy/backup.sh）
+const BACKUP_TIMER_UNIT = "x-bookmark-reports-backup.timer";
+
+/**
+ * 每日备份的定时器是否已启用（单元文件装了但没启用不算）。
+ * 健康检查据此决定要不要检查备份是否过期：没启用备份的机器不告警。
+ */
+export function isBackupTimerEnabled(): boolean {
+  try {
+    systemctl(["is-enabled", "--quiet", BACKUP_TIMER_UNIT], 5000);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** 把 OnCalendar 的值拆成「日历表达式」和「可选的时区后缀」 */
 function splitTimezone(value: string): { expr: string; timezone: string | null } {
   const parts = value.trim().split(/\s+/);

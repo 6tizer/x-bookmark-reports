@@ -15,6 +15,9 @@ export default defineMessages({
     "issue.searxngDegraded":
       "SearXNG is reachable but returns 0 results (engines may be rate-limited); research will use Firecrawl credits instead.",
     "issue.launchdNotLoaded": "The scheduled job is not loaded, so the pipeline will not run automatically.",
+    "issue.backupStale":
+      "No successful backup for {hours} hours (normally once a day). See logs/backup.log.",
+    "issue.backupNever": "The backup timer is enabled, but no backup has succeeded yet. See logs/backup.log.",
     fixNetworkLink: "Open Settings → \"Detect & fix network\" →",
   },
   zh: {
@@ -26,6 +29,8 @@ export default defineMessages({
     "issue.searxngError": "SearXNG 实例不可达，研究流量已回退至 Firecrawl / Exa（请检查 SearXNG 容器与网络连接）",
     "issue.searxngDegraded": "SearXNG 实例可达但搜索返回 0 结果（引擎可能被限流），研究流量将转向 Firecrawl 消耗额度",
     "issue.launchdNotLoaded": "定时任务未加载，流水线不会自动运行",
+    "issue.backupStale": "距上次成功备份已 {hours} 小时（正常每天一次），请查看 logs/backup.log",
+    "issue.backupNever": "备份定时器已启用，但还没有成功备份过，请查看 logs/backup.log",
     fixNetworkLink: "去设置页「一键检测并修复网络」→",
   },
 });
